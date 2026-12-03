@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- BOM Compare Tool: keep real data and local settings out of the repo ---
+local/
+Local/
+discovery/
+output/
+*.xlsx
+*.xls
+*.csv
+config.local.*
