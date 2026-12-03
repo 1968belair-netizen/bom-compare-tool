@@ -248,6 +248,7 @@ def test_form_builds_and_validates(files, tmp_path):
         from bom_compare.ui.form import BomCompareForm
 
         form = BomCompareForm(root, check_on_start=False)
+        assert form.header.winfo_children(), "header band with logo and title"
         form.source.set(controller.SOURCE_FILE)
         form._on_source_change()
         form.on_compare()  # nothing chosen: shows a message, no crash, no job

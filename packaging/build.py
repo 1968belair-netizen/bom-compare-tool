@@ -18,6 +18,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "BOMCompare"
+LOGO = ROOT / "src" / "bom_compare" / "ui" / "assets" / "bitzer_logo.png"
+ICON = ROOT / "build" / "bomcompare.ico"
+
+
+def make_icon(logo: Path = LOGO, icon: Path = ICON) -> Path:
+    """Exe icon from the BITZER logo: centred on a square of the logo's own background colour."""
+    from PIL import Image
+
+    img = Image.open(logo).convert("RGBA")
+    side = max(img.size)
+    square = Image.new("RGBA", (side, side), img.getpixel((0, 0)))
+    square.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+    icon.parent.mkdir(parents=True, exist_ok=True)
+    square.save(icon, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    return icon
 
 
 def pyinstaller_args() -> list[str]:
@@ -39,6 +54,8 @@ def pyinstaller_args() -> list[str]:
         "--exclude-module", "pytest",
         "--hidden-import", "pyodbc",  # macola_sql imports it lazily inside connect()
     ]
+    assets = ROOT / "src" / "bom_compare" / "ui" / "assets"  # BITZER logo for the header band
+    args += ["--add-data", f"{assets}{os.pathsep}bom_compare/ui/assets", "--icon", str(ICON)]
     sql_dir = ROOT / "sql"
     if sql_dir.is_dir():  # macola_sql reads its queries from _MEIPASS/sql when frozen
         args += ["--add-data", f"{sql_dir}{os.pathsep}sql"]
@@ -75,6 +92,7 @@ def build() -> Path:
 
     shots = ROOT / "build" / "sop_images"
     make_screenshots.make(shots)
+    make_icon()
     PyInstaller.__main__.run(pyinstaller_args())
     assemble(DIST, shots)
     return DIST

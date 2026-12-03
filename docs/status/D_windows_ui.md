@@ -14,6 +14,11 @@ PR #4 (form, one-folder build) is merged. Branch `claude/project-thread-u7tkk7` 
   config check, build, copy config, folder check, `output\BOMCompare_<yyyymmdd>.zip`.
 - `docs/INSTALL.md` rewritten to the RMA Tools steps.
 
+## Form style (RMA Tools look)
+`ui/style.py`: dark header band with the BITZER logo (`ui/assets/bitzer_logo.png`, bundled as data), Tahoma 10+,
+bold sections and Compare button, strong green/red banner, exe/window icon from the logo (`build.make_icon`).
+Open: exact RMA Tools style details (questions D6).
+
 ## Next (laptop)
 1. `python packaging\build_release.py`, unzip to Documents, run; report whether SentinelOne or SmartScreen blocked anything.
 2. Compare README_BOMCompare.txt with README_RMA_Tools.txt; adjust wording if jacob wants it closer.

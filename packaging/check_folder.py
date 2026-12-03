@@ -62,6 +62,8 @@ def check(folder: Path, expect_config: bool) -> list[str]:
         bad = upx_sections(exe)
         if bad:
             problems.append(f"UPX-packed sections in exe: {bad}")
+    if (folder / "_internal").is_dir() and not (folder / "_internal" / "bom_compare" / "ui" / "assets" / "bitzer_logo.png").is_file():
+        problems.append("BITZER logo missing from _internal/bom_compare/ui/assets")
     has_config = (folder / "config.local.ini").is_file()
     if expect_config and not has_config:
         problems.append("config.local.ini missing (release build needs it)")
