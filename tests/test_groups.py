@@ -162,3 +162,21 @@ def test_repeated_group_noted_once():
     sap = l2.build_lines([(1, "71", "G", 1, "PC", True), (2, "72", "X", 1, "PC", False)], "SAP")
     t = match_groups(mac, sap)
     assert len(t) == 1 and "appears 2 times" in t.iloc[0]["Detail"]
+
+
+def test_unit_change_across_phantom_high_and_not_converted():
+    sap = l2.build_lines([
+        (1, "81", "Top coat", 0.328, "KG", True), (2, "82", "Paint green", 1, "GAL", False),
+        (1, "83", "Oil phantom", 1, "PC", True), (2, "84", "Oil POE", 2.6, "L", False),
+        (1, "85", "Screw set", 1, "EA", True), (2, "86", "Screw", 4, "PC", False),
+        (1, "87", "Paint group", 1, "KG", True), (2, "88", "Paint", 0.5, "KG", False),
+    ], "SAP")
+    mac = l2.build_lines([(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)], "Macola")
+    found = [a for a in G.group_anomalies(mac, sap) if a["type"] == G.UNIT_CHANGE]
+    assert [a["part"] for a in found] == ["82"]  # PC->L counted phantom, EA/PC, KG/KG not flagged
+    a = found[0]
+    assert a["severity"] == "High"
+    assert "0.328 KG" in a["detail"] and "1 GAL" in a["detail"]
+    assert "Unit mismatch – review" in a["detail"]
+    assert G.UNIT_MISMATCH_REVIEW == __import__("bom_compare.compare", fromlist=["x"]).UNIT_MISMATCH
+    assert list(G.unit_change_lines(sap)) == [2]

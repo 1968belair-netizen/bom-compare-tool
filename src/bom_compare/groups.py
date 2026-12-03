@@ -34,6 +34,10 @@ Empty phantoms (group_anomalies) are split three ways by description
     Empty housing / assembly phantom  Review: e.g. the expected housing
         phantoms with no components (variant BOM selection problem).
     Empty phantom, not classified     Review: description fits neither list.
+
+Unit change across a phantom (High, jacob 2026-12-03): a phantom whose unit
+differs from a component's unit (top coat phantom 0.328 KG, paint 1 GAL).
+Both are shown, nothing is converted; see unit_change_lines.
 """
 
 from __future__ import annotations
@@ -123,13 +127,61 @@ def classify_empty_phantom(description: str) -> str:
     return EMPTY_OTHER
 
 
-def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame) -> list[dict]:
+UNIT_CHANGE = "Unit change across a phantom"
+UNIT_MISMATCH_REVIEW = "Unit mismatch – review"  # same text as compare.UNIT_MISMATCH
+COUNT_UNITS = {"PC", "EA", "ST", "PCE"}
+
+
+def unit_change_lines(lines: pd.DataFrame, unit_map: UnitMap | None = None) -> dict:
+    """line_id of each component whose phantom parent has a different unit -> detail.
+
+    Example (jacob, 2026-12-03): top coat phantom 0.328 KG with green paint
+    1 GAL under it; multiplying through gives a meaningless quantity. EA = PC
+    (Unit map equivalents) is not a change. A phantom counted in pieces (EA/PC)
+    holding a part in another unit (1 PC oil phantom with 2.6 L oil) is normal
+    and not flagged (decision B6). Nothing is ever converted here; KG never is.
+    Layer 1 should show the flattened quantity of these lines as
+    'Unit mismatch – review' (wired by the compare/report owner).
+    """
+    unit_map = unit_map or UnitMap()
+    by_id = {int(r.line_id): r for r in lines.itertuples(index=False)}
+    out = {}
+    for r in lines.itertuples(index=False):
+        if r.parent_line_id is None or pd.isna(r.parent_line_id):
+            continue
+        p = by_id[int(r.parent_line_id)]
+        if not p.is_phantom:
+            continue
+        pu, cu = canonical_unit(p.unit, unit_map), canonical_unit(r.unit, unit_map)
+        if pu == cu or pu in COUNT_UNITS:
+            continue
+        out[int(r.line_id)] = (
+            f"Phantom {p.part_raw or p.part} is {p.qty_per_parent:g} {p.unit or '(blank)'}; component "
+            f"{r.part_raw or r.part} is {r.qty_per_parent:g} {r.unit or '(blank)'}. Not converted; "
+            f"flattened quantity is '{UNIT_MISMATCH_REVIEW}'."
+        )
+    return out
+
+
+def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
+                    unit_map: UnitMap | None = None) -> list[dict]:
     """Layer 2 anomalies, same keys as anomalies.find_anomalies plus 'severity'.
 
-    One entry per empty phantom line (a phantom with no components), classified
-    by classify_empty_phantom.
+    - one entry per empty phantom line (a phantom with no components), classified
+      by classify_empty_phantom;
+    - one High entry per component whose phantom has a different unit
+      (unit_change_lines).
     """
     out = []
+    for lines in (macola_lines, sap_lines):
+        by_id = lines.set_index("line_id")
+        for lid, detail in unit_change_lines(lines, unit_map).items():
+            r = by_id.loc[lid]
+            out.append({
+                "source": r["source"], "type": UNIT_CHANGE, "severity": HIGH,
+                "part": r["part"], "description": r["description"], "line_id": int(lid),
+                "detail": f"{detail} Path {r['path']}",
+            })
     for lines in (macola_lines, sap_lines):
         rows = lines[lines["is_phantom"] & ~lines["has_children"]]
         for _, r in rows.iterrows():

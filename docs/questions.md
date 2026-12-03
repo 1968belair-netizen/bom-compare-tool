@@ -47,6 +47,10 @@ Options: (a) description keywords, editable lists in `groups.py` (housing words 
 Options: (a) at least half of the larger group's part numbers are shared; (b) a stricter 75 %.
 **Recommended: (a)**, it catches the housing case from section 2.3 (all but the screw shared). Went with (a); the cut-off is `SIMILAR_MIN` in `groups.py`.
 
+**B6. Which unit changes across a phantom are High?**
+Options: (a) only when the phantom's own unit is not a count unit (EA/PC) and differs from the component's, e.g. top coat phantom 0.328 KG with paint 1 GAL; (b) every phantom/component unit difference, which would also flag every 1 PC phantom holding oil in L or paint in KG.
+**Recommended: (a)**, because a phantom counted in pieces multiplies through correctly. Went with (a). Layer 1 showing those flattened quantities as "Unit mismatch – review" needs `compare.py` (Package A/C); `groups.unit_change_lines()` gives the affected lines.
+
 **B5. Which part matches count when matching groups by contents?**
 Only exact numbers and confirmed cross-references. Suggestions and mapping proposals count from the next run, after a person confirms them. No alternative proposed; listed so it is a visible decision.
 
