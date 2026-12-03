@@ -5,30 +5,50 @@ focused on phantom (group) part numbers and their breakdowns. The tool is an
 independent check on the SAP implementation: nothing from the migration is
 trusted by default. The plan is `BOM_Tool_Plan_v2.md` (project knowledge).
 
-**Status:** scaffold built and tested on synthetic data only. Macola column
+**Status:** built and tested on synthetic data only. Macola column
 names are still placeholders until Phase 1 discovery confirms them. No result
 goes to management before the validation gate (plan 9.4).
 
 ## What it does today
 1. Reads the SAP production-order export (sheet `RawData`), strips SAP leading
-   zeros, builds the phantom tree from `Order level` / `Order path`.
-2. Reads a Macola multilevel BOM (the SQL query result, for now saved as CSV/XLSX).
+   zeros for matching, builds the phantom tree from `Order level` / `Order path`.
+2. Reads a Macola multilevel BOM: a saved SQL query result (CSV/XLSX), or live
+   read-only SQL on the work laptop once the live loader is merged.
 3. **Layer 1:** flattens both BOMs through phantoms and subassemblies and compares
    quantities per one model: Match / Converted match / Unit mismatch – review /
    Qty differs / Missing in SAP / Missing in Macola.
 4. Lists anomalies: empty phantoms, qty 0, "REPLACED BY", duplicate lines,
    repeated group types (e.g. 13 housings), group in one system vs single part in
    the other, unresolved SAP order paths.
-5. Writes an Excel workbook: **Side by side**, Discrepancies, Anomalies,
-   All lines, Unit map, Run info. Every input line appears in *All lines*, and
-   the run stops if any line goes missing.
+5. Writes one Excel workbook (sample with fake data:
+   `docs/samples/sample_report_synthetic.xlsx`). Every input line is accounted
+   for, and the run stops without writing a report if any line goes missing.
+
+## The workbook
+| Sheet | What it shows |
+|---|---|
+| **Summary** | Validation status banner, counts by status and severity, other checks, top 20 findings, line checks, colour legend, links to every sheet |
+| **Side by side** | Macola left, SAP right, indented by level, matched parts on the same row, original numbers and quantities from both systems |
+| Parts compared | Layer 1: one row per part, flattened through groups |
+| Discrepancies | Layer 1 rows that are not a plain Match |
+| Group map | Layer 2: groups matched by contents (empty until Layer 2 is merged) |
+| Unmatched parts | Parts on one side only, with suggested matches to confirm |
+| Anomalies | Data problems in either BOM, high severity first |
+| Inactive in Macola | Obsolete or out-of-date Macola lines (not compared); an SAP part that is inactive in Macola is marked red |
+| All lines | Every input line from both systems, exactly once |
+| Cross-reference, Overrides, Unit map | **You edit these** (brown headers). Pass the report back as `--previous` next run |
+| Run info | Inputs, settings, line checks, warnings |
+
+Every page prints landscape (Summary portrait), fitted to the page width, with
+the model and "DRAFT – NOT VALIDATED" in the page header.
 
 Units: EA = PC. Other units are converted only through the **Unit map** sheet
 (GA→L, GAL→L, GA→GAL) and flagged. KG is never converted. Both original
-quantities are always shown. Edit the Unit map sheet of a report and pass it
-back with `--unit-map` on the next run.
+quantities are always shown.
 
-Layer 2 (group matching), the live Macola SQL and the Windows window are later phases.
+**Validation gate (plan 9.4):** every report says "NOT VALIDATED: not for
+management" until the gate is signed off. Only after that, add
+`--validated-by "<name> <date>"`.
 
 ## Run it on Windows
 One-time setup, in **Command Prompt** inside the repository folder:
@@ -40,18 +60,42 @@ One-time setup, in **Command Prompt** inside the repository folder:
 Each time:
 
 1. `.venv\Scripts\activate`
-2. Run the tests: `python -m pytest -q`
-3. Try it on the synthetic sample:
+2. `set PYTHONPATH=src`
+3. Run the tests: `python -m pytest -q`
+4. Try it on the synthetic sample:
    - `python tests\fixtures\make_fixture_files.py`
-   - `set PYTHONPATH=src`
-   - `python -m bom_compare --sap output\synthetic\TST-100-SYN_BoM_900000100_9999_20261203.xlsx --macola output\synthetic\macola_TST-100-SYN.csv --model TST-100-SYN --out output\synthetic\report.xlsx`
-   - Open `output\synthetic\report.xlsx`.
-4. Real files: put exports in `local\` and write reports to `output\`. Both are
-   gitignored. Example:
-   `python -m bom_compare --sap local\<export>.xlsx --macola local\<macola_query>.csv --model <MODEL> --out output\<MODEL>.xlsx`
+   - `python -m bom_compare --sap output\synthetic\TST-100-SYN_BoM_900000100_9999_20261203.xlsx --macola output\synthetic\macola_TST-100-SYN.csv`
+   - It prints the report name (in `output\`). Open it in Excel.
+5. Real files: put exports in `local\`; reports go to `output\`. Both are
+   gitignored. Examples:
+   - Saved Macola query: `python -m bom_compare --sap local\<export>.xlsx --macola local\<macola_query>.csv`
+   - Live Macola (laptop, once merged): `python -m bom_compare --sap local\<export>.xlsx --live-model 4HTE-15-2NU-0K --as-of 2026-12-03`
+   - Find a model: `python -m bom_compare --search 4HTE`
+   - Next run with your edits: add `--previous output\<last report>.xlsx`
 
-Options: `--order-qty` (SAP order quantity, default 1), `--tolerance` (converted
-units, default 0.02 = ±2 %), `--unit-map <previous report.xlsx>`.
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--sap FILE` | SAP production-order export (RawData sheet) |
+| `--macola FILE` or `--live-model MODEL` | Macola source (one of the two) |
+| `--search PREFIX` | List Macola models starting with PREFIX, then stop |
+| `--model NAME` | Model name for the report (default: from the SAP file name) |
+| `--as-of YYYY-MM-DD` | Macola as-of date (default today) |
+| `--previous REPORT` | Earlier report with edited Cross-reference / Overrides / Unit map (`--crossref` and `--unit-map` mean the same) |
+| `--order-qty N` | SAP order quantity (default 1) |
+| `--tolerance 0.02` | Converted-unit tolerance (default ±2 %) |
+| `--validated-by "..."` | Only after the 9.4 gate is signed off |
+| `--out FILE_OR_FOLDER` | Where to write (default `output\`) |
+
+Exit codes: 0 done, 1 a problem you can fix (message says what), 2 stopped
+because an input line went missing (no report written).
+
+From Python (the Windows form does this):
+```python
+from bom_compare.pipeline import RunOptions, run
+path = run(RunOptions(sap_file="local/export.xlsx", macola_file="local/macola.csv"))
+```
 
 ## Privacy rules
 - Real BOM exports, discovery output and reports never go in the repo
@@ -69,7 +113,8 @@ src/bom_compare/
   compare.py         Layer 1 comparison
   anomalies.py       anomaly checks
   categories.py      sorting tags (packaging, paint, oil ...)
-  report.py          run + no-silent-drops check + Excel output
+  report.py          run + no-silent-drops check + Excel workbook
+  pipeline.py        RunOptions / run(): one call for the command line and the form
   __main__.py        command line
 tests/               pytest, synthetic fixtures in tests/fixtures/
 ```
