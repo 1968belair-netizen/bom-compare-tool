@@ -65,7 +65,12 @@ def read_previous(path) -> Overrides:
     ov = Overrides()
     path = Path(path)
     try:
-        sheets = pd.read_excel(path, sheet_name=None, dtype=str)
+        from .sheets import read_report_sheets  # title rows above the header in current reports
+        from openpyxl import load_workbook
+        wb = load_workbook(path, read_only=True)
+        names = list(wb.sheetnames)
+        wb.close()
+        sheets = read_report_sheets(path, names, as_text=True)
     except Exception as exc:  # unreadable / not Excel: report, don't crash
         ov.problems.append(f"Could not read previous report {path.name}: {exc}")
         return ov

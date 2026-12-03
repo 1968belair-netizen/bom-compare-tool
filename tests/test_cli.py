@@ -18,7 +18,7 @@ def test_cli_end_to_end(tmp_path, capsys):
     assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
                  "--as-of", "2026-12-03", "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    assert out.exists() and "Line check SAP: OK" in printed and "NOT VALIDATED" in printed
+    assert out.exists() and "Line check SAP: OK" in printed and "Not validated" in printed
     # second run reads the edited sheets back; the old option names still work
     for flag in ("--previous", "--crossref", "--unit-map"):
         assert main(["--sap", str(sap_path), "--macola", str(mac_path), flag, str(out),
