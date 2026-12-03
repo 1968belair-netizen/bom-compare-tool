@@ -15,7 +15,8 @@ One row per input line, nothing dropped. Columns:
     description     description text
     qty_per_parent  quantity on the line (as given)
     qty_extended    quantity per ONE top model (rolled through parents)
-    unit            normalized unit code
+    unit            normalized unit code (Macola: BOM line unit mfg_uom, as the printed report)
+    item_unit       Macola item master unit (imitmidx_sql.uom), shown for reference; '' for SAP
     is_phantom      True if the line is a phantom / group by evidence
     phantom_evidence short text: why it is (or might be) a phantom
     path            ' > '-joined part numbers from level 1 down to this line
@@ -30,6 +31,10 @@ One row per input line, nothing dropped. Columns:
                       'both'                 rule and 'GRP' agree it is a group
                       'rule only (disagree)' M + N + components, no 'GRP' in text
                       'GRP only (disagree)'  'GRP' in text, rule does not fire
+    order_level     SAP RawData Order level as a number (0 = blank, a direct order
+                    component); None for Macola
+    order_path      SAP RawData Order path as given, trimmed ('' when blank or Macola);
+                    tells which phantom on the order a row belongs to
     active_same_component  number of ACTIVE lines under the same parent line with
                     the same part (0 for an inactive line); > 1 is an anomaly
     has_children    filled by finalize(): True if any line points to it
@@ -52,6 +57,7 @@ LINE_COLUMNS = [
     "qty_per_parent",
     "qty_extended",
     "unit",
+    "item_unit",
     "is_phantom",
     "phantom_evidence",
     "path",
@@ -62,6 +68,8 @@ LINE_COLUMNS = [
     "seq_no",
     "phantom_signals",
     "active_same_component",
+    "order_level",
+    "order_path",
     "has_children",
 ]
 
@@ -73,10 +81,13 @@ SIGNALS_DISAGREE = (SIGNALS_RULE_ONLY, SIGNALS_GRP_ONLY)
 
 _DEFAULTS = {
     "inactive_reason": "",
+    "item_unit": "",
     "start_date": None,
     "end_date": None,
     "seq_no": None,
     "phantom_signals": "",
+    "order_level": None,
+    "order_path": "",
 }
 
 
@@ -93,13 +104,16 @@ def finalize(lines: pd.DataFrame) -> pd.DataFrame:
     lines["is_inactive"] = lines["is_inactive"].fillna(False).astype(bool)
     if "part_original" not in lines:
         lines["part_original"] = lines["part_raw"].map(lambda v: "" if v is None else str(v).strip())
+    split = split_match_key_collisions(lines)
     for col, default in _DEFAULTS.items():
         if col not in lines:
             lines[col] = default
         lines[col] = lines[col].astype("object")
     lines["inactive_reason"] = lines["inactive_reason"].fillna("")
+    lines["item_unit"] = lines["item_unit"].fillna("")
     lines["phantom_signals"] = lines["phantom_signals"].fillna("")
-    if "active_same_component" not in lines:
+    lines["order_path"] = lines["order_path"].fillna("")
+    if "active_same_component" not in lines or split:
         lines["active_same_component"] = count_active_same_component(lines)
     parents = set(lines["parent_line_id"].dropna().astype(int))
     lines["has_children"] = lines["line_id"].isin(parents)
@@ -114,3 +128,35 @@ def count_active_same_component(lines: pd.DataFrame) -> pd.Series:
     active = (~lines["is_inactive"].astype(bool)).astype(int)
     counts = active.groupby([lines["source"], parent, lines["part"]]).transform("sum")
     return (counts * active).astype(int)
+
+
+def _original_key(value) -> str:
+    return "" if value is None else str(value).strip().upper()
+
+
+def match_key_collisions(lines: pd.DataFrame) -> pd.DataFrame:
+    """Lines whose match key is shared with a DIFFERENT original number in the same system.
+
+    E.g. Macola 308072-35 and 30807235 both give 30807235. Returns those lines
+    with a `_key` column (the shared match key).
+    """
+    from .normalize import match_key
+
+    keys = lines["part_original"].map(match_key)
+    originals = lines["part_original"].map(_original_key)
+    distinct = originals.groupby([lines["source"], keys]).transform("nunique")
+    return lines[distinct > 1].assign(_key=keys[distinct > 1])
+
+
+def split_match_key_collisions(lines: pd.DataFrame) -> bool:
+    """Never merge two different numbers (decision A1): colliding lines are matched
+    on their own original number instead of the shared key. In place; True if any.
+    The "Match key collision" anomaly lists them.
+    """
+    if lines.empty or "part_original" not in lines:
+        return False
+    hit = match_key_collisions(lines)
+    if hit.empty:
+        return False
+    lines.loc[hit.index, "part"] = lines.loc[hit.index, "part_original"].map(_original_key)
+    return True

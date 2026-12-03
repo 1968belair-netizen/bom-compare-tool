@@ -12,7 +12,8 @@ Options: (a) strip leading zeros on both sides when the number is all digits aft
 **Recommended: (a)**, because disagreement is flagged anyway ("Phantom signals disagree" anomaly), so nothing is decided silently. Went with (a). `phantom_signals` holds `both`, `rule only (disagree)`, `GRP only (disagree)` or blank.
 
 **A3. Macola unit column.** The query returns the BOM line unit (`line_uom` = `mfg_uom`) and the item master unit (`item_uom`).
-**Recommended: line unit, item unit only when the line unit is blank**; a warning counts lines where they differ. Went with that. Please confirm on the laptop which one the printed report shows.
+**Recommended: line unit, item unit only when the line unit is blank**; a warning counts lines where they differ. Went with that.
+**Answered 2026-12-03 (laptop):** the printed report shows the BOM line unit (`mfg_uom`), 137 of 137 lines; line and item units are identical on all 230 lines of 4HTE-15-2NU-0K. Decision: compare on `mfg_uom`, keep the item unit as the `item_unit` column, and flag each line where they differ ("Line unit differs from item unit" anomaly).
 
 **A4. Query columns vs the tool's own checks.** The query returns `qty_extended`, `active_path` and `active_same_component`. The tool recomputes all three itself (independent check) and warns when they differ.
 **Recommended: the tool's own values win**, with a warning. Went with that.

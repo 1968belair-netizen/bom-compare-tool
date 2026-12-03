@@ -175,28 +175,52 @@ def _desc_key(description) -> str:
 
 
 def physical_parts_by_description(lines: pd.DataFrame) -> dict:
-    """Normalized description -> sorted numbers (as given) of non-phantom lines with it."""
+    """Normalized description -> occurrences of non-phantom lines with it.
+
+    Each occurrence: (number as shown, where-text). where-text says where the
+    line sits on the order (jacob, 2026-12-03), so validation can tell whether
+    the physical twin belongs to this model or to another model's housing:
+    parent phantom (number and description) or 'direct on the order',
+    the line path, the input row and, when the loader keeps it, the SAP Order path.
+    """
+    by_id = {int(r.line_id): r for r in lines.itertuples(index=False)}
     out: dict = {}
     for r in lines[~lines["is_phantom"]].itertuples(index=False):
         k = _desc_key(r.description)
         if k:
-            out.setdefault(k, set()).add(str(_shown(r)))
-    return {k: sorted(v) for k, v in out.items()}
+            out.setdefault(k, []).append((_shown(r), _where(r, by_id)))
+    return out
+
+
+def _where(r, by_id: dict) -> str:
+    pid = r.parent_line_id
+    if pid is None or pd.isna(pid):
+        parent = "direct on the order"
+    else:
+        p = by_id[int(pid)]
+        kind = "phantom" if p.is_phantom else "parent"
+        parent = f"under {kind} {_shown(p)} '{p.description}'"
+    bits = [parent, f"path {r.path}", f"input row {r.input_row}"]
+    order_path = getattr(r, "order_path", None)
+    if order_path is not None and str(order_path).strip() and not (isinstance(order_path, float) and pd.isna(order_path)):
+        bits.append(f"Order path {order_path}")
+    return ", ".join(bits)
 
 
 def empty_phantom_kind(description: str, part: str, index: dict) -> tuple:
-    """(kind, wrapped part numbers or '') for an empty phantom.
+    """(kind, twin text or '') for an empty phantom.
 
     Wrapper rule (laptop check, 2026-12-03): an empty phantom whose description
     is the same as a physical (non-phantom) part's elsewhere in the same BOM is a
     wrapper around that part, so the part is missing: High. Example: Eccentric
     shaft phantom 30809163, empty, while shaft 30111860 with the same description
-    sits only in other-model housing phantoms. Otherwise keywords decide
-    (classify_empty_phantom).
+    sits only in other-model housing phantoms. The twin text lists each place the
+    twin sits (parent phantom, path, input row, Order path). Otherwise keywords
+    decide (classify_empty_phantom).
     """
-    nums = [n for n in index.get(_desc_key(description), []) if n != part]
-    if nums:
-        return EMPTY_PHYSICAL, ", ".join(nums)
+    twins = [(n, w) for n, w in index.get(_desc_key(description), []) if n != part]
+    if twins:
+        return EMPTY_PHYSICAL, "; ".join(f"{n} ({w})" for n, w in twins)
     return classify_empty_phantom(description), ""
 
 
@@ -228,8 +252,10 @@ def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                 out.append({
                     "source": r["source"], "type": kind, "severity": EMPTY_SEVERITY[kind],
                     "part": r["part"], "description": r["description"], "line_id": int(r["line_id"]),
-                    "detail": (f"Phantom wraps one physical part ({wrapped}) but has no components: "
-                               f"that part is missing for this model. Path {r['path']}"),
+                    "detail": (f"Phantom wraps a physical part with the same description but has no "
+                               f"components: that part is missing for this model. Phantom path {r['path']}. "
+                               f"Physical twin on the order: {wrapped}. Check whether the twin belongs to "
+                               f"this model or to another model's group."),
                 })
                 continue
             detail = {

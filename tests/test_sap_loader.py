@@ -66,7 +66,8 @@ def test_unresolved_path_kept_and_flagged():
 
 def test_path_can_refer_to_phantom_material():
     df = syn.sap_rawdata()
-    df.loc[df["Material"] == "000000000070000107", "Order path"] = "70800100"
+    # fallback for layouts not seen yet: one level below the phantom, path = phantom material
+    df.loc[df["Material"] == "000000000070000107", ["Order level", "Order path"]] = [" 2", "70800100"]
     s = load_sap_rawdata(df)
     assert s.lines.loc[s.lines["part"] == "70000107", "path"].iloc[0] == "70800100 > 70000107"
 
@@ -81,9 +82,11 @@ def test_missing_required_column():
         load_sap_rawdata(syn.sap_rawdata().drop(columns=["Order path"]))
 
 
-def test_header_and_file_name(sap):
-    assert sap.header["order"] == syn.SAP_ORDER
+def test_header_and_file_name(sap, tmp_path):
     assert sap.header["plant"] == syn.SAP_PLANT
+    s = load_sap_file(syn.write_sap_file(tmp_path / syn.SAP_FILE_NAME))
+    assert s.header["order"] == syn.SAP_ORDER  # real exports carry the order in RawHeader
+    assert s.header["material"] == "900000100"
     info = parse_file_name("4HTE-15-2NU-0K_BoM_100036126_6010_20261202.xlsx")
     assert info == {"model": "4HTE-15-2NU-0K", "material": "100036126", "plant": "6010", "date": "20261202"}
     assert parse_file_name("random.xlsx") == {}
@@ -148,3 +151,19 @@ def test_order_header_read_from_rawheader(tmp_path):
     assert s.header["material_description"] == "FAKE MODEL,TEXT"
     assert s.header["order_qty_header"] == 2 and s.header["order_unit"] == "PC"
     assert _line(s, "70000921")["qty_extended"] == 2  # 4 for the order / 2 compressors
+
+
+def test_order_level_and_path_kept_in_line_table(sap, macola):
+    row = _line(sap, "70000301")
+    assert (row["order_level"], row["order_path"]) == (1, "4")  # trimmed from " 1" / " 4"
+    assert _line(sap, "70000411")["order_level"] == 2
+    direct = _line(sap, "70000110")
+    assert (direct["order_level"], direct["order_path"]) == (0, "")
+    assert macola.lines["order_path"].eq("").all() and macola.lines["order_level"].isna().all()
+
+
+def test_layer2_twin_location_shows_order_path(sap):
+    from bom_compare.groups import physical_parts_by_description
+    where = dict(physical_parts_by_description(sap.lines)[next(
+        k for k, v in physical_parts_by_description(sap.lines).items() if v[0][0].endswith("70000301"))])
+    assert "Order path 4" in next(iter(where.values()))

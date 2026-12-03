@@ -74,3 +74,44 @@ def test_inactive_line_anomaly(run):
     assert set(a["Part"]) == {"70000160", "70000165", "70000175", "70000195"}  # not 70000166 (parent)
     assert "not yet effective" in a[a["Part"] == "70000175"].iloc[0]["Detail"]
     assert (run.all_lines["Inactive"] == "Yes").sum() == 5
+
+
+def test_line_unit_differs_from_item_unit():
+    from bom_compare.anomalies import line_unit_differs
+    from bom_compare.macola_loader import load_macola_frame
+    df = syn.macola_query_result()
+    df.loc[df["component"] == "70000140", "item_uom"] = "L"
+    m = load_macola_frame(df)
+    row = m.lines[m.lines["part"] == "70000140"].iloc[0]
+    assert (row["unit"], row["item_unit"]) == ("GA", "L")
+    a = line_unit_differs(m.lines)
+    assert [x["part"] for x in a] == ["70000140"]
+    assert any("unit differs" in w for w in m.warnings)
+
+
+def test_no_unit_anomaly_on_clean_data(run):
+    assert "Line unit differs from item unit" not in _types(run)
+
+
+def test_match_key_collision_flagged_and_not_merged(sap):
+    from bom_compare.compare import compare_layer1
+    from bom_compare.macola_loader import load_macola_frame
+    from bom_compare.anomalies import find_anomalies
+    df = syn.macola_query_result()
+    # 70000180 (bracket) exists; add a different Macola number that strips to the same key
+    extra = df[df["component"] == "70000180"].copy()
+    extra["component"] = "700001-80"
+    extra["sort_key"] = "00999"
+    m = load_macola_frame(__import__("pandas").concat([df, extra], ignore_index=True))
+    parts = set(m.lines["part"])
+    assert {"70000180", "700001-80"} <= parts
+    a = [x for x in find_anomalies(m.lines) if x["type"] == "Match key collision"]
+    assert len(a) == 1 and "70000180, 700001-80" in a[0]["detail"]
+    table = compare_layer1(m.lines, sap.lines).table
+    assert table.loc[table["Part"] == "70000180", "Status"].iloc[0] == "Match"
+    assert table.loc[table["Part"] == "700001-80", "Status"].iloc[0] == "Missing in SAP"
+
+
+def test_no_collision_between_systems(run):
+    # Macola 700001-01 and SAP 000000000070000101 share a key by design: that is the match
+    assert "Match key collision" not in _types(run)

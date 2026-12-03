@@ -17,3 +17,6 @@
 ## Open
 - Decisions B1–B5 in `docs/questions.md`.
 - Check the empty-phantom keyword lists against the 36 real SAP phantoms on the laptop (12 empty).
+
+## 2026-12-03 follow-up
+- jacob approved B1–B6. B3 addition done: the empty-physical-phantom finding lists every place the physical twin sits (parent phantom number and description, or "direct on the order", line path, input row, and SAP Order path when the line table carries an `order_path` column). The SAP loader does not put Order path in the line table today; input row points back to the RawData row.

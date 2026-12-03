@@ -195,7 +195,22 @@ def test_empty_wrapper_phantom_is_high_and_names_the_part():
     a = found["30909163"]
     assert (a["type"], a["severity"]) == (G.EMPTY_PHYSICAL, "High")
     assert "30111860" in a["detail"] and "missing" in a["detail"]
+    # where the twin sits (jacob, B3 addition): parent phantom, path, input row
+    assert "under phantom 30909200 'Housing TST-200'" in a["detail"]
+    assert "path 30909200 > 30111860" in a["detail"] and "input row 3" in a["detail"]
     assert found["30909300"]["type"] == G.EMPTY_OTHER  # no physical twin, no keyword
     t = match_groups(mac, sap)
     r = t[t["SAP number"] == "30909163"].iloc[0]
     assert r["Severity"] == "High" and "30111860" in r["Detail"]
+
+
+def test_twin_location_direct_and_order_path():
+    sap = l2.build_lines([
+        (1, "30909163", "Eccentric shaft", 1, "PC", True),
+        (1, "30111860", "Eccentric shaft", 1, "PC", False),
+    ], "SAP")
+    sap["order_path"] = ["7", ""]
+    sap.loc[1, "order_path"] = "12"
+    kind, twin = G.empty_phantom_kind("Eccentric shaft", "30909163", G.physical_parts_by_description(sap))
+    assert kind == G.EMPTY_PHYSICAL
+    assert twin == "30111860 (direct on the order, path 30111860, input row 2, Order path 12)"
