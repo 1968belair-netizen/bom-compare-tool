@@ -5,7 +5,7 @@ _Updated 2026-12-03._
 ## Done
 - `src/bom_compare/validation.py`: Macola SQL vs printed report (line-for-line alignment, explained vs load error per 9.6.6), SAP loader vs RawData (values plus phantom paths against the confirmed RawData rule, written independently of `sap_loader.py`), no-silent-drops check that reads the written workbook back, golden snapshot and cell diff.
 - `python -m bom_compare.validate macola-load | sap-load | report`: writes a Summary + detail workbook, exit code 1 on FAIL.
-- `tests/fixtures/known_cases.py` + `tests/test_known_cases.py`: 19 synthetic known cases (9.4.3, 9.6, jacob's "empty phantom on a physical part"). Cases waiting on other work are `xfail(strict=True)`.
+- `tests/fixtures/known_cases.py` + `tests/test_known_cases.py`: 17 synthetic known cases (7 pass today, 10 wait on other work) (9.4.3, 9.6, jacob's "empty phantom on a physical part"). Cases waiting on other work are `xfail(strict=True)`.
 - Golden report `tests/validation/golden_synthetic_report.json`, regenerate with `python tests/validation/regenerate_golden.py`.
 - `docs/VALIDATION.md`: the 9.4 gate as a checklist for the laptop.
 - Decisions E1–E6 in `docs/questions.md`.
