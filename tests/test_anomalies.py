@@ -74,3 +74,20 @@ def test_inactive_line_anomaly(run):
     assert set(a["Part"]) == {"70000160", "70000165", "70000175", "70000195"}  # not 70000166 (parent)
     assert "not yet effective" in a[a["Part"] == "70000175"].iloc[0]["Detail"]
     assert (run.all_lines["Inactive"] == "Yes").sum() == 5
+
+
+def test_line_unit_differs_from_item_unit():
+    from bom_compare.anomalies import line_unit_differs
+    from bom_compare.macola_loader import load_macola_frame
+    df = syn.macola_query_result()
+    df.loc[df["component"] == "70000140", "item_uom"] = "L"
+    m = load_macola_frame(df)
+    row = m.lines[m.lines["part"] == "70000140"].iloc[0]
+    assert (row["unit"], row["item_unit"]) == ("GA", "L")
+    a = line_unit_differs(m.lines)
+    assert [x["part"] for x in a] == ["70000140"]
+    assert any("unit differs" in w for w in m.warnings)
+
+
+def test_no_unit_anomaly_on_clean_data(run):
+    assert "Line unit differs from item unit" not in _types(run)

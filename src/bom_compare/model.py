@@ -15,7 +15,8 @@ One row per input line, nothing dropped. Columns:
     description     description text
     qty_per_parent  quantity on the line (as given)
     qty_extended    quantity per ONE top model (rolled through parents)
-    unit            normalized unit code
+    unit            normalized unit code (Macola: BOM line unit mfg_uom, as the printed report)
+    item_unit       Macola item master unit (imitmidx_sql.uom), shown for reference; '' for SAP
     is_phantom      True if the line is a phantom / group by evidence
     phantom_evidence short text: why it is (or might be) a phantom
     path            ' > '-joined part numbers from level 1 down to this line
@@ -52,6 +53,7 @@ LINE_COLUMNS = [
     "qty_per_parent",
     "qty_extended",
     "unit",
+    "item_unit",
     "is_phantom",
     "phantom_evidence",
     "path",
@@ -73,6 +75,7 @@ SIGNALS_DISAGREE = (SIGNALS_RULE_ONLY, SIGNALS_GRP_ONLY)
 
 _DEFAULTS = {
     "inactive_reason": "",
+    "item_unit": "",
     "start_date": None,
     "end_date": None,
     "seq_no": None,
@@ -98,6 +101,7 @@ def finalize(lines: pd.DataFrame) -> pd.DataFrame:
             lines[col] = default
         lines[col] = lines[col].astype("object")
     lines["inactive_reason"] = lines["inactive_reason"].fillna("")
+    lines["item_unit"] = lines["item_unit"].fillna("")
     lines["phantom_signals"] = lines["phantom_signals"].fillna("")
     if "active_same_component" not in lines:
         lines["active_same_component"] = count_active_same_component(lines)
