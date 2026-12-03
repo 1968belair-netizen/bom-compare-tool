@@ -20,7 +20,7 @@ def _ov():
         {"Macola part": "70000900", "SAP part": "70800950", "Confirmed": "", "Source": "", "Note": "check"},
     ], columns=CROSSREF_COLUMNS)
     ov.phantom = pd.DataFrame([
-        {"Source": "Macola", "Part": "70000700", "Phantom": "Yes", "Note": "treat as phantom"},
+        {"Source": "Macola", "Part": "70000700", "Phantom": "Yes", "Note": "treat as phantom", "Compare old part": ""},
     ], columns=OVERRIDE_COLUMNS)
     return ov
 
@@ -70,7 +70,7 @@ def test_bad_values_reported(tmp_path):
     with pd.ExcelWriter(path, engine="openpyxl") as xw:
         pd.DataFrame([["71", "81", "maybe", "", ""], ["72", "", "Y", "", ""]],
                      columns=CROSSREF_COLUMNS).to_excel(xw, sheet_name=CROSSREF_SHEET, index=False)
-        pd.DataFrame([["Oracle", "71", "Yes", ""], ["SAP", "81", "perhaps", ""]],
+        pd.DataFrame([["Oracle", "71", "Yes", "", ""], ["SAP", "81", "perhaps", "", ""]],
                      columns=OVERRIDE_COLUMNS).to_excel(xw, sheet_name=OVERRIDES_SHEET, index=False)
     ov = read_previous(path)
     assert ov.confirmed_crossref() == []
@@ -124,3 +124,13 @@ def test_empty_crossref_is_fine(tmp_path):
     assert back.confirmed_crossref() == [] and back.problems == []
     res = run_layer2(l2.macola_lines(), l2.sap_lines(), crossref=back)
     assert not res.parts.empty
+
+
+def test_compare_old_part_row(tmp_path):
+    """Overrides 'Compare old part' = Y with Phantom blank is kept (findings.py compares the old part)."""
+    path = tmp_path / "c.xlsx"
+    with pd.ExcelWriter(path, engine="openpyxl") as xw:
+        pd.DataFrame([["Macola", "70000161", "", "compare anyway", "Y"]],
+                     columns=OVERRIDE_COLUMNS).to_excel(xw, sheet_name=OVERRIDES_SHEET, index=False)
+    ov = read_previous(path)
+    assert not [p for p in ov.problems if "Overrides" in p] and list(ov.phantom["Compare old part"]) == ["Y"]

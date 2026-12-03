@@ -57,6 +57,8 @@ LABELS = {
     "Suggestion detail": "Why it was suggested",
     "Confirm (Y/N)": "Confirm the match (Y/N)",
     "Paths": "Where used",
+    "Part type": "Part type (read from the description)",
+    "Replaced by (from description)": "Replaced by (read from the description)",
     # Run info
     "Item": "Item",
     "Value": "Value",
@@ -86,11 +88,11 @@ SHEET_LABELS = {
         "SAP type": "Group type – SAP",
     },
     "Inactive in Macola": {"Reason": "Why inactive", "Finding": "Finding"},
-    "Anomalies": {"Part": "Part number", "Type": "Finding"},
+    "Anomalies": {"Type": "Finding"},
     # Edited by the user and read back: keep the short headers people already type against.
-    "Cross-reference": {}, "Overrides": {}, "Unit map": {},
+    "Cross-reference": {}, "Overrides": {}, "Unit map": {}, "Part types": {}, "Abbreviations": {},
 }
-EDITABLE = {"Cross-reference", "Overrides", "Unit map"}
+EDITABLE = {"Cross-reference", "Overrides", "Unit map", "Part types", "Abbreviations"}
 
 
 def label(sheet: str, column: str) -> str:

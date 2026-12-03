@@ -250,7 +250,7 @@ def test_unmatched_shows_layer2_suggestions(macola, sap):
                       columns=rp.PART_MATCH_COLUMNS)
     r = run_comparison(macola, sap, part_matches=pm)
     row = r.unmatched[r.unmatched["Part"] == "70000106"].iloc[0]
-    assert row["Suggested match"] == "70000107" and "M8x16" in row["Suggestion detail"]
+    assert row["Suggested match"] == "000000000070000107" and "M8x16" in row["Suggestion detail"]  # as given
 
 
 def test_high_severity_anomaly_sorted_first():

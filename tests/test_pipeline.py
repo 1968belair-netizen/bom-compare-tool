@@ -53,7 +53,7 @@ def test_previous_report_round_trip(files, tmp_path):
     sheets["Cross-reference"] = pd.DataFrame(
         [["70000106", "70000107", "Y", "jacob", "same M8x16 screw"]],
         columns=sheets["Cross-reference"].columns)
-    sheets["Overrides"] = pd.DataFrame([["Macola", "70000120", "Yes", "jacob"]],
+    sheets["Overrides"] = pd.DataFrame([["Macola", "70000120", "Yes", "jacob", ""]],
                                        columns=sheets["Overrides"].columns)
     um = sheets["Unit map"]
     sheets["Unit map"] = pd.concat([um, pd.DataFrame([["FT", "M", "0.3048", "convert", "added"]],
@@ -208,3 +208,100 @@ def test_model_equivalences_table_round_trip(files, tmp_path):
     ws2 = lw(res.path)["Run info"]
     col_a = [c.value for c in ws2["A"]]
     assert ws2.cell(col_a.index(MODEL_EQUIVALENCES) + 3, 1).value == "TSTU-100"  # carried forward
+
+
+# --- review of the first real report (jacob, 2026-12-03) ------------------------------
+
+def test_kit_contents_are_review_not_missing(files, tmp_path):
+    from bom_compare import findings as F
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    t = res.run.side_by_side
+    status = dict(zip(t["Part"], t["Status"]))
+    # 70000110 GRP,CYL HEAD and subassembly 70000102 are single parts (kits) in SAP
+    for p in ("70000103", "70000104", "70000105", "70000111", "70000112"):
+        assert status[p] == F.KIT_CONTENTS, p
+    assert status["70000110"] == F.SAP_KIT and status["70000102"] == F.SAP_KIT
+    row = t[t["Part"] == "70000111"].iloc[0]
+    assert row["Severity"] == "Review" and "Inside SAP kit 000000000070000110" in row["Note"]
+    assert sorted(res.run.kits) == [("70000102", "000000000070000102", 3), ("70000110", "000000000070000110", 2)]
+
+
+def test_main_findings_on_summary(files, tmp_path):
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    wb = load_workbook(res.path)
+    col_a = [c.value for c in wb["Summary"]["A"]]
+    assert col_a.index("Main findings") < col_a.index("Run")
+    from bom_compare.report import main_findings
+    found = {label: (sev, n) for label, sev, n, _ in main_findings(res.run)}
+    assert found["Packaging not on SAP order: 2"] == ("High", 2)
+    assert found["Kits: Macola group = one SAP kit (contents not in export)"] == ("Review", 5)
+    assert found["Empty phantoms on physical parts"][1] == 1
+    assert found["Superseded parts used in SAP (inactive or obsolete by description in Macola)"][1] == 2
+    assert found["Old and replacement part both on the Macola BOM"][1] == 1
+    assert "Packaging not on SAP order: 2" in col_a
+
+
+def test_part_types_sheet_read_back(files, tmp_path):
+    first = run(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "1.xlsx"))
+    pt = read_report_sheet(first, "Part types", as_text=True)
+    assert list(pt.columns)[:3] == ["part_type", "macola_patterns", "sap_patterns"] and len(pt) == 41
+    wb = load_workbook(first)
+    ws = wb["Part types"]
+    ws.append(["Bracket", "BRACKET", "bracket", "added by jacob"])
+    wb.save(first)
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], previous_report=first,
+                              out=tmp_path / "2.xlsx"))
+    t = res.run.side_by_side
+    assert t.loc[t["Part"] == "70000180", "Part type"].iloc[0] == "Bracket"
+    assert len(read_report_sheet(res.path, "Part types")) == 42  # carried forward
+
+
+def test_compare_old_part_override(files, tmp_path):
+    from bom_compare import findings as F
+    first = run(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "1.xlsx"))
+    t = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "a.xlsx")).run.anomalies
+    assert "Only the replacement is compared" in t.loc[t["Type"] == F.OLD_AND_REPLACEMENT, "Detail"].iloc[0]
+    wb = load_workbook(first)
+    wb["Overrides"].append(["Macola", "700001-85", "", "compare it", "Y"])
+    wb.save(first)
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], previous_report=first,
+                              out=tmp_path / "2.xlsx"))
+    an = res.run.anomalies
+    assert "Both compared" in an.loc[an["Type"] == F.OLD_AND_REPLACEMENT, "Detail"].iloc[0]
+
+
+def test_raw_data_never_changed_in_the_export(files, tmp_path):
+    """Rule 0 (jacob 2026-12-03): every part number and description in the export is exactly as given."""
+    from bom_compare.macola_loader import load_macola_frame
+    from bom_compare.sap_loader import load_sap_file
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    mac = load_macola_frame(pd.read_csv(files[1], dtype=str, keep_default_na=False)).lines
+    sap = load_sap_file(files[0]).lines
+    raw_desc = {str(d) for d in pd.concat([mac["description"], sap["description"]])}
+    raw_num = {str(n) for n in pd.concat([mac["part_original"], sap["part_original"]])}
+    # the Macola description is desc_1 and desc_2 joined by a space, each as given
+    src = pd.read_csv(files[1], dtype=str, keep_default_na=False)
+    assert {" ".join(x for x in (a.strip(), b.strip()) if x) for a, b in zip(src["desc_1"], src["desc_2"])} \
+        == set(mac["description"])
+    desc_cols = {"Macola description", "SAP description", "Description", "Macola group", "SAP group"}
+    num_cols = {"Macola number", "SAP number", "Number as given", "Suggested match"}
+    checked = 0
+    for sheet in ("Side by side", "Parts compared", "Discrepancies", "Group map", "Unmatched parts",
+                  "Anomalies", "Inactive in Macola", "All lines"):
+        frame = read_report_sheet(res.path, sheet, as_text=True)
+        for col in frame.columns:
+            if col in desc_cols:
+                want, split = raw_desc, "; "
+            elif col in num_cols:
+                want, split = raw_num, None
+            else:
+                continue
+            for cell in frame[col]:
+                if not cell:
+                    continue
+                values = [cell] if cell in want else (cell.split(split) if split else
+                                                      [v for part in cell.split("; ") for v in part.split(", ")])
+                for v in values:
+                    assert v in want, f"{sheet}!{col}: {v!r} is not in the input"
+                    checked += 1
+    assert checked > 200

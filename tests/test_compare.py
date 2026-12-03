@@ -69,7 +69,10 @@ def test_empty_phantom_compared_as_part(run):
 
 
 def test_replaced_by_still_compared(run):
-    assert _row(run, "70000161")["Status"] == MISSING_IN_SAP
+    # SAP carries the replacement 70000162 named in the description: one row, counted as a match
+    r = _row(run, "70000161")
+    assert r["Status"] == CONVERTED_MATCH and r["SAP number"] == "000000000070000162"
+    assert "replacement" in r["Note"] and r["Replaced by (from description)"] == "700001-62-2K"
 
 
 def test_mixed_units_on_one_side_go_to_review():
@@ -110,7 +113,7 @@ def test_only_active_lines_compared(run, macola):
     all_macola_ids = run.side_by_side["Macola lines"].str.cat(sep=", ")
     inactive_ids = macola.lines.loc[macola.lines["is_inactive"], "line_id"]
     assert not set(map(str, inactive_ids)) & set(all_macola_ids.split(", "))
-    assert len(macola.lines) == 29  # still in the line table: nothing dropped
+    assert len(macola.lines) == 33  # still in the line table: nothing dropped
 
 
 def test_sap_part_inactive_in_macola_is_a_finding(run):
@@ -140,3 +143,14 @@ def test_inactive_line_of_an_active_part_is_noted(sap):
     r = compare_layer1(m.lines, sap.lines).table
     r = r[r["Part"] == "70000180"].iloc[0]
     assert r["Status"] == MATCH and "1 more Macola line(s) inactive" in r["Note"]
+
+
+def test_packaging_category():
+    """jacob 2026-12-03: boxes, skids, bags and packaging/shipping labels are 'Packaging'; a terminal box is not."""
+    from bom_compare.categories import categorize
+    from bom_compare.parttypes import default
+    v = default()
+    for d in ("BOX,PACKAGING", "SKID,WOOD", "BAG,POLY", "LBL,SHIPPING", "Box", "LABEL,BOX"):
+        assert categorize(d, v.part_type(d)) == "Packaging", d
+    for d in ("BOX,TERM", "Electr.terminal box", "LBL,WARNING"):
+        assert categorize(d, v.part_type(d)) != "Packaging", d

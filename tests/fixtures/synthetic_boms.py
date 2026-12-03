@@ -10,6 +10,10 @@ Edge cases covered (plan sections 2, 4, 9):
 - phantom with no components (SAP 70800200)
 - extra unrelated phantoms (SAP housings 70800300, 70800310)
 - other-model housing whose contents match this model's housing group (SAP 70800500, TSTU-100)
+- review of the first real report (jacob 2026-12-03): empty SAP phantom 'Name plate' for Macola
+  nameplate 70000210; 70000185 obsolete by description, replaced by 70000186 on the same BOM, SAP
+  still on 70000185; SAP carries 70000162, the replacement named in 70000161's description;
+  shipping label 70000192 and box 70000190 are packaging; kits 70000102 / 70000110
 - qty 0 line (Macola 70000160)
 - 'REPLACED BY' description (Macola 70000161)
 - duplicate line in one group (Macola 70000122 twice under 70000120)
@@ -99,6 +103,13 @@ _SAP_ROWS = [
     ("000000000070000104", "Rod, connecting", "4", "PC", "", " 1", " 7", "0030"),
     ("000000000070000105", "Washer, thrust", "4", "PC", "", " 1", " 7", "0040"),
     ("000000000070000108", "Screw M8x20", "8", "PC", "", " 1", " 7", "0050"),
+    # jacob 2026-12-03 review cases:
+    # empty phantom standing in for Macola's nameplate 70000210 -> one row "In SAP only as an empty phantom"
+    ("000000000070800600", "Name plate", "1", "PC", "X", " 1", " 8", "0150"),
+    # SAP still uses 70000185, which Macola replaced by 70000186 (description) -> "SAP uses a superseded part"
+    ("000000000070000185", "Gasket valve plate", "1", "PC", "", "", "", "0160"),
+    # SAP has the replacement 70000162 named in Macola 70000161's description -> counted as a match
+    ("000000000070000162", "Paint green DTM", "0.085", "GAL", "", "", "", "0170"),
 ]
 
 
@@ -178,6 +189,11 @@ _MACOLA_TREE = [
     # date-switched replacement: old filter ended, new one started; SAP still has the old one
     (1, "70000195", "FILTER", "", 1, "EA", {"obsolete_dt": "2026-06-01"}),
     (1, "70000196", "FILTER,NEW", "", 1, "EA", {"effectivity_dt": "2026-06-01"}),
+    # jacob 2026-12-03 review cases (see the SAP rows above)
+    (1, "70000210", "NPLT,TST-100", "", 1, "EA", {}),
+    (1, "70000185", "OBS-REPLACED BY 700001-86 GSKT,VLV PLT", "", 1, "EA", {}),  # obsolete by description only
+    (1, "70000186", "GSKT,VLV PLT", "", 1, "EA", {}),
+    (1, "70000192", "LBL,SHIPPING", "", 1, "EA", {}),  # packaging label
 ]
 
 MACOLA_COLUMNS_SQL = [
@@ -244,7 +260,11 @@ EXPECTED_STATUS = {
     "70000195": "Inactive in Macola",
     "70000103": "Missing in SAP", "70000104": "Missing in SAP", "70000105": "Missing in SAP",
     "70000106": "Missing in SAP", "70000111": "Missing in SAP", "70000112": "Missing in SAP",
-    "70000161": "Missing in SAP", "70000190": "Missing in SAP", "70000196": "Missing in SAP",
+    "70000190": "Missing in SAP", "70000196": "Missing in SAP", "70000192": "Missing in SAP",
+    # jacob 2026-12-03 review: SAP has 70000162, the replacement named in 70000161's description (GA vs GAL)
+    "70000161": "Converted match",
+    "70000185": "SAP uses a superseded part", "70000186": "Replacement not in SAP (SAP uses the old part)",
+    "70000210": "In SAP only as an empty phantom",  # joined with SAP's empty phantom 70800600 'Name plate'
     "70000102": "Missing in Macola", "70000107": "Missing in Macola", "70000110": "Missing in Macola",
     "70800200": "Missing in Macola",
     # 70000301 / 70000311 sit under the other-model housings TST-200 / TST-300 (order issue):

@@ -21,7 +21,7 @@ def find_anomalies(lines: pd.DataFrame, other_model_ids=()) -> list[dict]:
     out += empty_phantoms(lines)
     out += zero_qty(lines)
     out += inactive(lines)
-    out += replaced_by(lines)
+    # 'REPLACED BY' descriptions: findings.py ("Obsolete by description only", with the replacement)
     out += duplicate_lines(lines)
     out += phantom_signals_disagree(lines)
     out += repeated_group_types(lines, other_model_ids)
