@@ -94,7 +94,7 @@ def sap_frame(rows: list) -> pd.DataFrame:
     out = []
     for i, (mat, desc, qty, unit, ph, lvl, path) in enumerate(rows, start=1):
         out.append({
-            "Order": "90000099", SAP_COLUMNS["material"]: mat.zfill(18) if mat.isdigit() else mat,
+            SAP_COLUMNS["material"]: mat.zfill(18) if mat.isdigit() else mat,
             SAP_COLUMNS["description"]: desc, "Plant": "9999", SAP_COLUMNS["qty"]: str(qty),
             SAP_COLUMNS["unit"]: unit, SAP_COLUMNS["reservation_item"]: str(i),
             SAP_COLUMNS["bom_item"]: f"{i * 10:04d}", SAP_COLUMNS["phantom"]: ph,
