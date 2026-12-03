@@ -76,18 +76,22 @@ def _stub_run(opts) -> Path:
     from bom_compare.sap_loader import load_sap_file
     from bom_compare.units import UnitMap
 
-    if opts.live_model:
-        raise NotAvailableError("Live Macola loading is not in this build yet. Use a Macola file.")
-    if not opts.macola_file:
-        raise ValueError("No Macola source chosen.")
     unit_map = UnitMap(tolerance=opts.tolerance)
     if opts.previous_report:
         frame = pd.read_excel(opts.previous_report, sheet_name="Unit map", dtype=str)
         unit_map = UnitMap.from_frame(frame, tolerance=opts.tolerance)
-    model = Path(opts.macola_file).stem
-    macola = load_macola_frame(_read_table(Path(opts.macola_file)), model=model)
+    if opts.live_model:
+        try:
+            from bom_compare.macola_sql import load_model
+        except ImportError:
+            raise NotAvailableError("Live Macola loading is not in this build yet. Use a Macola file.") from None
+        macola = load_model(opts.live_model, as_of=opts.as_of)
+    elif opts.macola_file:
+        macola = load_macola_frame(_read_table(Path(opts.macola_file)), model=Path(opts.macola_file).stem,
+                                   as_of=opts.as_of)
+    else:
+        raise ValueError("No Macola source chosen.")
     sap = load_sap_file(opts.sap_file, order_qty=opts.order_qty)
     result = run_comparison(macola, sap, unit_map)
-    if opts.as_of:
-        result.run_info.append(("As-of date", f"{opts.as_of:%Y-%m-%d} (not applied: stub pipeline)"))
+    result.run_info.append(("Run by", "Windows form (stub pipeline until Package C merges)"))
     return write_workbook(result, opts.out)

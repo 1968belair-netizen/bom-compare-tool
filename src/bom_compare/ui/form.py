@@ -230,7 +230,7 @@ class BomCompareForm(ttk.Frame):
             self._last_output = Path(msg.payload)
             self.b_open.configure(state="normal")
             self._busy(False, f"Done. Report: {self._last_output}")
-            stub = " (stub pipeline: as-of date and live Macola not applied yet)" if backend.PIPELINE_IS_STUB else ""
+            stub = " (interim pipeline until the full report lands)" if backend.PIPELINE_IS_STUB else ""
             self._set_details(f"Wrote {self._last_output}{stub}")
 
 

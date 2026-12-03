@@ -265,3 +265,23 @@ def test_open_folder_uses_startfile(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "startfile", lambda p: seen.append(p))
     controller.open_folder(tmp_path)
     assert seen == [str(tmp_path)]
+
+
+def test_live_model_goes_through_macola_sql(files, tmp_path, monkeypatch):
+    """Live source: the run asks macola_sql.load_model for the model and as-of date (fake connection)."""
+    macola_sql = pytest.importorskip("bom_compare.macola_sql")
+    from bom_compare.macola_loader import load_macola_frame
+
+    seen = {}
+
+    def fake_load_model(model, as_of=None, **_kw):
+        seen.update(model=model, as_of=as_of)
+        return load_macola_frame(syn.macola_query_result(), model=model, as_of=as_of)
+
+    monkeypatch.setattr(macola_sql, "load_model", fake_load_model)
+    sap, mac = files
+    opts = controller.build_options(_values(sap, mac, tmp_path, source=controller.SOURCE_LIVE,
+                                            live_model=syn.MACOLA_MODEL, as_of="2026-11-30"))
+    out = backend.run(opts)
+    assert Path(out).is_file()
+    assert seen == {"model": syn.MACOLA_MODEL, "as_of": dt.date(2026, 11, 30)}
