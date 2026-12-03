@@ -1,0 +1,104 @@
+name: automerge
+
+# Self-merging PRs (GitHub's own auto-merge is not available on this free private repo).
+# A PR labeled "automerge" that targets main is squash-merged once every check run on
+# its head commit has completed successfully, and its branch is deleted.
+# If any check fails, the label is removed and the failing check names are commented.
+# Merges made with GITHUB_TOKEN don't start workflows, so after a merge this workflow
+# dispatches the tests and build workflows on main.
+
+on:
+  pull_request:
+    types: [labeled, synchronize, opened, reopened, ready_for_review]
+  workflow_run:
+    workflows: [tests, build-windows]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  checks: read
+
+concurrency:
+  group: automerge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const LABEL = 'automerge';
+            const SELF = 'automerge';                 // this job's own check run name
+            const DISPATCH = ['tests.yml', 'build.yml'];
+            const OK = new Set(['success', 'skipped', 'neutral']);
+            const { owner, repo } = context.repo;
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+            // Which PRs does this event concern?
+            let numbers = [];
+            if (context.eventName === 'pull_request') {
+              numbers = [context.payload.pull_request.number];
+            } else {
+              const run = context.payload.workflow_run;
+              numbers = (run.pull_requests || []).map((p) => p.number);
+              if (numbers.length === 0) {
+                const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+                numbers = open.filter((p) => p.head.sha === run.head_sha).map((p) => p.number);
+              }
+            }
+            if (numbers.length === 0) { core.info('No pull request for this event.'); return; }
+
+            for (const number of numbers) {
+              let pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
+              const labels = pr.labels.map((l) => l.name);
+              if (pr.state !== 'open' || !labels.includes(LABEL)) { core.info(`#${number}: no "${LABEL}" label or not open.`); continue; }
+              if (pr.base.ref !== 'main') { core.info(`#${number}: targets ${pr.base.ref}, not main.`); continue; }
+              if (pr.draft) { core.info(`#${number}: draft.`); continue; }
+
+              const sha = pr.head.sha;
+              const runs = (await github.paginate(github.rest.checks.listForRef, { owner, repo, ref: sha, per_page: 100 }))
+                .filter((c) => c.name !== SELF);
+              const failed = runs.filter((c) => c.status === 'completed' && !OK.has(c.conclusion));
+              const pending = runs.filter((c) => c.status !== 'completed');
+
+              if (failed.length) {
+                const names = [...new Set(failed.map((c) => `${c.name} (${c.conclusion})`))].join(', ');
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: LABEL }).catch(() => {});
+                await github.rest.issues.createComment({ owner, repo, issue_number: number,
+                  body: `Automerge stopped: failing check(s) on ${sha.slice(0, 7)}: ${names}. Fix, push, and add the "${LABEL}" label again.` });
+                core.info(`#${number}: failed checks: ${names}`);
+                continue;
+              }
+              if (runs.length === 0 || pending.length) { core.info(`#${number}: waiting for ${pending.length || 'any'} check(s).`); continue; }
+
+              // GitHub computes mergeability in the background; ask a few times.
+              for (let i = 0; i < 6 && pr.mergeable === null; i++) {
+                await sleep(5000);
+                pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
+              }
+              if (pr.head.sha !== sha) { core.info(`#${number}: new commit pushed, waiting for its checks.`); continue; }
+              if (pr.mergeable !== true) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: LABEL }).catch(() => {});
+                await github.rest.issues.createComment({ owner, repo, issue_number: number,
+                  body: `Automerge stopped: the PR is not mergeable (${pr.mergeable_state}). Merge main into the branch, push, and add the "${LABEL}" label again.` });
+                continue;
+              }
+
+              await github.rest.pulls.merge({ owner, repo, pull_number: number, sha, merge_method: 'squash',
+                commit_title: `${pr.title} (#${number})` });
+              core.info(`#${number}: squash-merged.`);
+
+              if (pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`) {
+                await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` })
+                  .catch((e) => core.warning(`Could not delete ${pr.head.ref}: ${e.message}`));
+              }
+              for (const wf of DISPATCH) {
+                await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: wf, ref: 'main' })
+                  .catch((e) => core.warning(`Could not start ${wf} on main: ${e.message}`));
+              }
+            }

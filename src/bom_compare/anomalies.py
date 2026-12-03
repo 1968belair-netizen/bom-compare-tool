@@ -167,7 +167,7 @@ def structure_differences(macola: pd.DataFrame, sap: pd.DataFrame) -> list[dict]
 
 
 def line_unit_differs(lines: pd.DataFrame) -> list[dict]:
-    """Macola BOM line unit (compared) differs from the item master unit (docs/questions.md A3)."""
+    """Macola BOM line unit (compared) differs from the item master unit (docs/decisions.md A3)."""
     rows = lines[(lines["item_unit"] != "") & (lines["unit"] != "") & (lines["item_unit"] != lines["unit"])]
     return [_a(r, "Line unit differs from item unit",
                f"BOM line unit {r['unit']} (compared), item master unit {r['item_unit']}")
