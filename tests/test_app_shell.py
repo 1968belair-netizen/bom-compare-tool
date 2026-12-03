@@ -218,3 +218,28 @@ def test_screenshot_size_check():
         check((1000, 875), (1000, 875), (800, 700), (800, 700))   # DPI mismatch
     with pytest.raises(RuntimeError, match="cut off"):
         check((820, 700), (820, 700), (820, 700), (900, 700))      # form wider than window
+
+
+# ---------------------------------------------------------------- RMA Tools look (form)
+
+def test_logo_is_bundled_and_used():
+    from bom_compare.ui import style
+
+    assert style.LOGO.is_file() and style.LOGO.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    args = _load("build").pyinstaller_args()
+    assert any(a.endswith("bom_compare/ui/assets") and "assets" in a for a in args)
+    assert "--icon" in args
+
+
+def test_icon_built_from_logo(tmp_path):
+    icon = _load("build").make_icon(icon=tmp_path / "x.ico")
+    assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"  # ICO header
+
+
+def test_form_uses_tahoma_and_strong_status_colours():
+    from bom_compare.ui import style
+
+    assert style.FONT == "Tahoma" and style.SIZE >= 10
+    assert style.BANNER_COLORS[True][0] == style.OK_GREEN and style.BANNER_COLORS[False][0] == style.ERROR_RED
+    src = (ROOT / "src" / "bom_compare" / "ui" / "form.py").read_text(encoding="utf-8")
+    assert "Segoe UI" not in src and "style.apply(master)" in src
