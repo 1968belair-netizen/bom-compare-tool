@@ -41,7 +41,7 @@ class RunOptions:
     live_model: str | None = None  # Macola model to pull live (read-only SQL, work laptop)
     as_of: _dt.date | str | None = None  # Macola as-of date; None = today
     previous_report: Path | str | None = None  # earlier report: Unit map, Cross-reference, Overrides
-    order_qty: float = 1.0
+    order_qty: float | None = None  # None = from the export's RawHeader sheet (1 if it has none)
     tolerance: float = DEFAULT_TOLERANCE
     out: Path | str | None = None  # .xlsx file or a folder; None = output\<model>_vs_SAP_<material>_<time>.xlsx
     model: str = ""  # Macola model label when reading a saved file (default: from the SAP file name)
@@ -86,6 +86,13 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
+    if opts.order_qty is not None:
+        qty_source = "given by the user"
+    elif sap.header.get("order_qty_header"):
+        qty_source = "from the export's RawHeader sheet"
+    else:
+        qty_source = "default 1 (no RawHeader quantity found)"
+    extra_info.append(("SAP order quantity used", f"{sap.header.get('order_qty', '')} ({qty_source})"))
     as_of = as_of or getattr(macola, "as_of", None)
 
     unit_map = UnitMap(tolerance=opts.tolerance)
