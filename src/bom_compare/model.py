@@ -96,6 +96,7 @@ def finalize(lines: pd.DataFrame) -> pd.DataFrame:
     lines["is_inactive"] = lines["is_inactive"].fillna(False).astype(bool)
     if "part_original" not in lines:
         lines["part_original"] = lines["part_raw"].map(lambda v: "" if v is None else str(v).strip())
+    split = split_match_key_collisions(lines)
     for col, default in _DEFAULTS.items():
         if col not in lines:
             lines[col] = default
@@ -103,7 +104,7 @@ def finalize(lines: pd.DataFrame) -> pd.DataFrame:
     lines["inactive_reason"] = lines["inactive_reason"].fillna("")
     lines["item_unit"] = lines["item_unit"].fillna("")
     lines["phantom_signals"] = lines["phantom_signals"].fillna("")
-    if "active_same_component" not in lines:
+    if "active_same_component" not in lines or split:
         lines["active_same_component"] = count_active_same_component(lines)
     parents = set(lines["parent_line_id"].dropna().astype(int))
     lines["has_children"] = lines["line_id"].isin(parents)
@@ -118,3 +119,35 @@ def count_active_same_component(lines: pd.DataFrame) -> pd.Series:
     active = (~lines["is_inactive"].astype(bool)).astype(int)
     counts = active.groupby([lines["source"], parent, lines["part"]]).transform("sum")
     return (counts * active).astype(int)
+
+
+def _original_key(value) -> str:
+    return "" if value is None else str(value).strip().upper()
+
+
+def match_key_collisions(lines: pd.DataFrame) -> pd.DataFrame:
+    """Lines whose match key is shared with a DIFFERENT original number in the same system.
+
+    E.g. Macola 308072-35 and 30807235 both give 30807235. Returns those lines
+    with a `_key` column (the shared match key).
+    """
+    from .normalize import match_key
+
+    keys = lines["part_original"].map(match_key)
+    originals = lines["part_original"].map(_original_key)
+    distinct = originals.groupby([lines["source"], keys]).transform("nunique")
+    return lines[distinct > 1].assign(_key=keys[distinct > 1])
+
+
+def split_match_key_collisions(lines: pd.DataFrame) -> bool:
+    """Never merge two different numbers (decision A1): colliding lines are matched
+    on their own original number instead of the shared key. In place; True if any.
+    The "Match key collision" anomaly lists them.
+    """
+    if lines.empty or "part_original" not in lines:
+        return False
+    hit = match_key_collisions(lines)
+    if hit.empty:
+        return False
+    lines.loc[hit.index, "part"] = lines.loc[hit.index, "part_original"].map(_original_key)
+    return True
