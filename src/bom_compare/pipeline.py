@@ -79,8 +79,9 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Reading Macola ...")
     extra_info = []
     if opts.live_model:
-        macola = _load_live(opts.live_model, as_of)
+        macola, settings = _load_live(opts.live_model, as_of)
         extra_info.append(("Macola source", f"Live read-only SQL, model {opts.live_model}"))
+        extra_info += settings
     else:
         mac_file = _existing(opts.macola_file, "Macola file")
         macola = _call(load_macola_frame, read_table(mac_file), model=model, as_of=as_of)
@@ -220,7 +221,11 @@ def _load_live(model: str, as_of):
     if sql is None or not hasattr(sql, "load_model"):
         raise PipelineError("Live Macola access is not in this build. Save the Macola query result "
                             "as .csv or .xlsx and use it as the Macola file instead.")
-    return sql.load_model(model, as_of)
+    if not hasattr(sql, "read_config"):
+        return sql.load_model(model, as_of), []
+    cfg = sql.read_config()
+    bom = sql.load_model(model, as_of, cfg=cfg)
+    return bom, sql.settings_lines(cfg)
 
 
 def search_models(prefix: str) -> list:

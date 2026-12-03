@@ -24,7 +24,8 @@ SHOTS = {
 
 FAKE_USER = "DOMAIN\\your.name"
 FAKE_DOCS = "C:\\Users\\your.name\\Documents"
-GREEN = f"Database: MACOLA_DB     Connected as: {FAKE_USER} on PC-NAME     Access: read-only"
+GREEN = (f"Macola: BITZERSQL / 010     Connected as: {FAKE_USER} on PC-NAME     Access: read-only"
+         "     Settings: built-in")
 
 
 def window_image(root):
@@ -122,8 +123,9 @@ def make(out: Path) -> list[Path]:
         form.set_banner(True, GREEN)
         _grab(root, out / "01_start_connected.png")
 
-        form.set_banner(False, "Macola not connected: config.local.ini not found. Copy config.example.ini "
-                               "to config.local.ini and fill in the Macola server and database.")
+        form.set_banner(False, "Macola not connected: Can't reach the Macola server BITZERSQL. Are you on the "
+                               "BITZER network or VPN? Connect, then click this bar to check again.     "
+                               "Settings: built-in")
         _grab(root, out / "02_not_connected.png")
 
         form.set_banner(True, GREEN)

@@ -305,3 +305,27 @@ def test_raw_data_never_changed_in_the_export(files, tmp_path):
                     assert v in want, f"{sheet}!{col}: {v!r} is not in the input"
                     checked += 1
     assert checked > 200
+
+
+def test_live_run_info_shows_settings_source_and_driver(files, tmp_path, monkeypatch, macola):
+    """Run info says where the Macola settings came from and which ODBC driver was used (mocked SQL)."""
+    from bom_compare import macola_sql
+
+    monkeypatch.setattr(macola_sql, "_config_places", lambda: [tmp_path])
+
+    def fake_load_model(model, as_of=None, cfg=None, **_kw):
+        cfg["driver"] = macola_sql.pick_driver(["SQL Server", "ODBC Driver 18 for SQL Server"])
+        macola.model = model
+        return macola
+
+    monkeypatch.setattr(macola_sql, "load_model", fake_load_model)
+    res = run_full(RunOptions(sap_file=files[0], live_model="TST-100-SYN", out=tmp_path / "r.xlsx"))
+    info = dict(res.run.run_info)
+    assert info["Macola settings"] == "built-in"
+    assert info["Macola server"] == "BITZERSQL" and info["Macola database"] == "010"
+    assert info["ODBC driver"] == "ODBC Driver 18 for SQL Server"
+
+    (tmp_path / "config.local.ini").write_text("[macola]\nserver = NEWSQL\n", encoding="utf-8")
+    res = run_full(RunOptions(sap_file=files[0], live_model="TST-100-SYN", out=tmp_path / "r2.xlsx"))
+    info = dict(res.run.run_info)
+    assert info["Macola settings"].startswith("config.local.ini") and info["Macola server"] == "NEWSQL"

@@ -116,7 +116,8 @@ def _order_qty(text: str):
 
 def friendly_error(exc: BaseException) -> str:
     """One plain line for the form; the full traceback goes to the details box."""
-    if isinstance(exc, (InputError, backend.PipelineError)) or type(exc).__name__ == "MacolaConfigError":
+    if isinstance(exc, (InputError, backend.PipelineError)) or \
+            any(c.__name__ == "MacolaConfigError" for c in type(exc).__mro__):
         return str(exc)
     if isinstance(exc, PermissionError):
         return f"Windows refused access to a file. Is it open in Excel? ({exc})"

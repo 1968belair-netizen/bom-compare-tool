@@ -172,18 +172,23 @@ def test_worker_refuses_second_job_while_busy():
     w.join(timeout=10)
 
 
-def test_live_search_without_config_is_a_plain_error(monkeypatch, tmp_path):
-    """No config.local.ini: a message for the form, not a crash. Never touches a real server."""
+def test_live_search_unreachable_is_a_plain_error(monkeypatch, tmp_path):
+    """No config.local.ini needed; a network failure is a plain message for the form. Never touches a server."""
     from bom_compare import macola_sql
 
-    monkeypatch.setattr(macola_sql, "find_config", lambda *a, **k: None)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(macola_sql, "_config_places", lambda: [tmp_path])
+
+    def fail(cfg=None):
+        assert cfg["server"] == "BITZERSQL" and cfg["source"] == "built-in"
+        raise RuntimeError("('08001', '[08001] TCP Provider: No such host is known.')")
+
+    monkeypatch.setattr(macola_sql, "connect", fail)
     w = controller.Worker()
     w.start(backend.search_models, "4HTE")
     w.join(timeout=30)
     msg = w.messages.get_nowait()
     assert msg.kind == "error"
-    assert "config.local.ini" in msg.payload[0]
+    assert msg.payload[0].startswith("Can't reach the Macola server BITZERSQL")
 
 
 def test_form_uses_the_real_pipeline():

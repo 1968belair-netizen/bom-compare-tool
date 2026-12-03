@@ -1,11 +1,13 @@
 """Check a built BOMCompare folder before it is zipped. No subprocess: reads files only.
 
-    python packaging\\check_folder.py dist\\BOMCompare --expect-config no    (Actions test build)
-    python packaging\\check_folder.py dist\\BOMCompare --expect-config yes   (release build, laptop)
+    python packaging\\check_folder.py dist\\BOMCompare --expect-config no    (the Actions build)
+
+The app needs no config.local.ini (built-in Macola settings), so the shipped
+folder never contains one.
 
 Checks: exe and _internal present; README, SOP and every image the SOP uses;
 the exe's manifest asks for asInvoker (no admin prompt); no UPX-packed sections;
-config.local.ini present or absent as expected; no real-data folders inside.
+no config.local.ini (built-in settings); no real-data folders inside.
 """
 
 from __future__ import annotations
@@ -84,9 +86,9 @@ def check(folder: Path, expect_config: bool) -> list[str]:
         problems.append("BITZER logo missing from _internal/bom_compare/ui/assets")
     has_config = (folder / "config.local.ini").is_file()
     if expect_config and not has_config:
-        problems.append("config.local.ini missing (release build needs it)")
+        problems.append("config.local.ini missing (asked for with --expect-config yes)")
     if not expect_config and has_config:
-        problems.append("config.local.ini must not be in the test build")
+        problems.append("config.local.ini must not be in the zip (the app uses built-in settings)")
     for forbidden in ("local", "output"):
         if (folder / forbidden).exists():
             problems.append(f"folder '{forbidden}' must not be shipped")
