@@ -214,3 +214,39 @@ def test_twin_location_direct_and_order_path():
     kind, twin = G.empty_phantom_kind("Eccentric shaft", "30909163", G.physical_parts_by_description(sap))
     assert kind == G.EMPTY_PHYSICAL
     assert twin == "30111860 (direct on the order, path 30111860, input row 2, Order path 12)"
+
+
+def test_empty_wrapper_twin_found_under_other_model_phantom():
+    """Laptop rerun 2026-12-03: the shaft twin sits only under other-model housings, which are left
+    out of Layer 2; the twin lookup still searches every SAP line, so the empty shaft stays High."""
+    sap_all = l2.build_lines([
+        (1, "30909163", "Eccentric shaft", 1, "PC", True),
+        (1, "30909200", "Housing 4FTEU-30L", 1, "PC", True),
+        (2, "30111860", "Eccentric shaft", 1, "PC", False),
+    ], "SAP")
+    sap_l2 = sap_all[sap_all["part"] == "30909163"]  # what the pipeline compares
+    mac = l2.build_lines([(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)], "Macola")
+    assert G.group_anomalies(mac, sap_l2)[0]["type"] == G.EMPTY_OTHER  # the regression
+    a = G.group_anomalies(mac, sap_l2, sap_all_lines=sap_all)[0]
+    assert (a["type"], a["severity"]) == (G.EMPTY_PHYSICAL, "High") and "30111860" in a["detail"]
+    t = match_groups_detailed(mac, sap_l2, sap_all_lines=sap_all).table
+    assert t[t["SAP number"] == "30909163"].iloc[0]["Severity"] == "High"
+
+
+def test_other_model_contents_match_needs_half_the_parts():
+    """Check for the 4FTEU-30L housings: below SIMILAR_MIN (50% of the larger group's parts) no row."""
+    from bom_compare.order_issues import OtherModelPhantom
+    mac = l2.build_lines([(1, "71", "GRP,HSG", 1, "EA", True), (2, "A", "a", 1, "EA", False),
+                          (2, "B", "b", 1, "EA", False), (2, "C", "c", 1, "EA", False),
+                          (2, "D", "d", 1, "EA", False)], "Macola")
+
+    def run(shared):
+        rows = [(1, "90", "Housing 4FTEU-30L", 1, "PC", True)]
+        rows += [(2, p, p, 1, "PC", False) for p in ["A", "B", "C", "D"][:shared]]
+        rows += [(2, f"X{i}", "x", 1, "PC", False) for i in range(4 - shared)]
+        sap = l2.build_lines(rows, "SAP")
+        ph = [OtherModelPhantom(1, "90", "90", "Housing 4FTEU-30L", "4FTEU-30L", set(sap["line_id"]))]
+        return G.other_model_group_matches(mac, sap, ph)[0]
+
+    assert run(1) == []  # 25% shared: different housing, no finding
+    assert len(run(2)) == 1  # 50%: reported

@@ -155,3 +155,10 @@ Readability first. The Windows form follows the RMA Tools style fully; the Excel
 - an extra Group map row with status "Other-model phantom with contents matching this model's group" and the differences, next to that Macola group's normal row (which is not replaced);
 - its own finding on 'Anomalies' with the same name, severity **Review** (the phantom already carries a High order-issue finding).
 Built in `order_issues.py` (names, equivalences) and `groups.other_model_group_matches`.
+
+## Fixes from the real 4HTE-15-2NU-0K rerun (2026-12-03, after PR #26)
+
+- **Empty-phantom twin lookup searches every SAP line**, including lines under other-model phantoms (which stay out of the comparison). Empty shaft phantom 30809163 is High "Empty phantom on a physical part" again: its twin 30111860 sits only under other-model housings. Applies to 'Anomalies' and the Group map.
+- **"Same group type repeated"** leaves out other-model phantoms and inactive lines. The group type is the description's leading words up to the first word holding a digit, so "Housing parts" and "Housing cover" are not counted as housings ("Housing 4HTE-15" and "Housing 4HTE-15 D34" are).
+- **Inactive Macola lines** no longer raise "Quantity 0", "Phantom signals disagree" or "Same group type repeated"; they are listed once as inactive.
+- **Contents match threshold:** an other-model phantom gets the contents-matching finding only when it shares at least 50% of the larger group's part numbers with a Macola group (same rule as Layer 2's "similar contents"). Housings below that, such as the three 4FTEU-30L ones, get none.

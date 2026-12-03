@@ -587,7 +587,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map).table, unit_changes)
     disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
 
-    anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True))
+    anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True), other_ids)
     anomalies += sap.anomalies
     anomalies += structure_differences(macola.lines, sap.lines)
     if extra_anomalies:

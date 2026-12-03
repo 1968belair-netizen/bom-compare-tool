@@ -226,13 +226,16 @@ def empty_phantom_kind(description: str, part: str, index: dict) -> tuple:
 
 
 def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
-                    unit_map: UnitMap | None = None) -> list[dict]:
+                    unit_map: UnitMap | None = None, sap_all_lines: pd.DataFrame | None = None) -> list[dict]:
     """Layer 2 anomalies, same keys as anomalies.find_anomalies plus 'severity'.
 
     - one entry per empty phantom line (a phantom with no components), classified
       by classify_empty_phantom;
     - one High entry per component whose phantom has a different unit
       (unit_change_lines).
+    sap_all_lines: every SAP line, including those under other-model phantoms that sap_lines leaves
+    out. Physical twins of an empty phantom are looked up there (laptop rerun 2026-12-03: shaft
+    30111860, twin of empty phantom 30809163, sits only under other-model housings).
     """
     out = []
     for lines in (macola_lines, sap_lines):
@@ -244,9 +247,10 @@ def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                 "part": r["part"], "description": r["description"], "line_id": int(lid),
                 "detail": f"{detail} Path {r['path']}",
             })
-    for lines in (macola_lines, sap_lines):
+    for lines, look_in in ((macola_lines, macola_lines),
+                           (sap_lines, sap_all_lines if sap_all_lines is not None else sap_lines)):
         rows = lines[lines["is_phantom"] & ~lines["has_children"]]
-        index = physical_parts_by_description(lines)
+        index = physical_parts_by_description(look_in)
         for _, r in rows.iterrows():
             kind, wrapped = empty_phantom_kind(r["description"], r["part"], index)
             if wrapped:
@@ -282,11 +286,12 @@ def match_groups(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
 
 def match_groups_detailed(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                           part_matches: pd.DataFrame | None = None,
-                          unit_map: UnitMap | None = None) -> GroupResult:
+                          unit_map: UnitMap | None = None,
+                          sap_all_lines: pd.DataFrame | None = None) -> GroupResult:
     unit_map = unit_map or UnitMap()
     to_sap = confirmed_part_map(part_matches, macola_lines, sap_lines)
     m_groups = build_groups(macola_lines, unit_map, to_sap)
-    s_groups = build_groups(sap_lines, unit_map, None)
+    s_groups = build_groups(sap_lines, unit_map, None, twin_lines=sap_all_lines)
     m_left, s_left = dict(m_groups), dict(s_groups)
     rows, pairs = [], []
 
@@ -469,8 +474,10 @@ def confirmed_part_map(part_matches: pd.DataFrame | None, macola_lines: pd.DataF
     return {str(m): str(s) for m, s in zip(ok["Macola part"], ok["SAP part"]) if m and s}
 
 
-def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None) -> dict:
-    """key -> Group for every line with components and every phantom."""
+def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None,
+                 twin_lines: pd.DataFrame | None = None) -> dict:
+    """key -> Group for every line with components and every phantom.
+    twin_lines: where to look for physical twins of empty phantoms (default: lines)."""
     lines = lines.reset_index(drop=True)
     by_id = {int(r.line_id): r for r in lines.itertuples(index=False)}
     children: dict = {}
@@ -478,7 +485,7 @@ def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None) ->
         if r.parent_line_id is not None and not pd.isna(r.parent_line_id):
             children.setdefault(int(r.parent_line_id), []).append(int(r.line_id))
     side = str(lines["source"].iloc[0]) if len(lines) else ""
-    index = physical_parts_by_description(lines)
+    index = physical_parts_by_description(twin_lines if twin_lines is not None else lines)
     groups: dict = {}
     for r in lines.itertuples(index=False):
         if not (r.has_children or r.is_phantom):

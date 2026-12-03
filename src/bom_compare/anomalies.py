@@ -14,7 +14,9 @@ from .model import SIGNALS_DISAGREE, match_key_collisions
 ANOMALY_COLUMNS = ["Source", "Type", "Part", "Description", "Line", "Detail"]
 
 
-def find_anomalies(lines: pd.DataFrame) -> list[dict]:
+def find_anomalies(lines: pd.DataFrame, other_model_ids=()) -> list[dict]:
+    """other_model_ids: SAP line ids under other-model phantoms (order issue), left out of the
+    'Same group type repeated' count."""
     out: list[dict] = []
     out += empty_phantoms(lines)
     out += zero_qty(lines)
@@ -22,7 +24,7 @@ def find_anomalies(lines: pd.DataFrame) -> list[dict]:
     out += replaced_by(lines)
     out += duplicate_lines(lines)
     out += phantom_signals_disagree(lines)
-    out += repeated_group_types(lines)
+    out += repeated_group_types(lines, other_model_ids)
     out += mixed_units(lines)
     out += line_unit_differs(lines)
     out += key_collisions(lines)
@@ -45,7 +47,16 @@ def empty_phantoms(lines: pd.DataFrame) -> list[dict]:
     return [_a(r, "Phantom with no components", f"path {r['path']}") for _, r in rows.iterrows()]
 
 
+def _active(lines: pd.DataFrame) -> pd.DataFrame:
+    """Lines not inactive in Macola: inactive lines are listed on their own, not flagged again
+    (laptop rerun 2026-12-03: Quantity 0 etc. fired on inactive lines)."""
+    if "is_inactive" not in lines.columns:
+        return lines
+    return lines[~lines["is_inactive"].fillna(False).astype(bool)]
+
+
 def zero_qty(lines: pd.DataFrame) -> list[dict]:
+    lines = _active(lines)
     rows = lines[lines["qty_per_parent"] == 0]
     return [_a(r, "Quantity 0", f"path {r['path']}") for _, r in rows.iterrows()]
 
@@ -94,18 +105,26 @@ def duplicate_lines(lines: pd.DataFrame) -> list[dict]:
 
 def phantom_signals_disagree(lines: pd.DataFrame) -> list[dict]:
     """Macola rule (M + N + components) and 'GRP' in the description disagree (plan 9.6.2)."""
+    lines = _active(lines)
     rows = lines[lines["phantom_signals"].isin(SIGNALS_DISAGREE)]
     return [_a(r, "Phantom signals disagree", f"{r['phantom_signals']}: {r['phantom_evidence']}")
             for _, r in rows.iterrows()]
 
 
-def repeated_group_types(lines: pd.DataFrame) -> list[dict]:
+def repeated_group_types(lines: pd.DataFrame, other_model_ids=()) -> list[dict]:
     """Same group type more than once, e.g. 13 housing phantoms on one order.
 
-    Heuristic: phantoms at the same level whose description starts with the
-    same word. Review only.
+    Heuristic: active phantoms at the same level whose descriptions start with the
+    same words (up to the first word holding a digit, so 'Housing 4HTE-15' and
+    'Housing TST-100 D34' are both HOUSING, while 'Housing parts' and 'Housing cover'
+    are their own types). Inactive lines and lines under other-model phantoms are
+    left out. Review only.
     """
     out = []
+    lines = _active(lines)
+    if other_model_ids:
+        other = lines["source"].eq("SAP") & lines["line_id"].astype(int).isin(set(other_model_ids))
+        lines = lines[~other]
     ph = lines[lines["is_phantom"]].copy()
     if ph.empty:
         return out
@@ -121,11 +140,19 @@ def repeated_group_types(lines: pd.DataFrame) -> list[dict]:
 
 
 def _group_word(description: str) -> str:
-    """First meaningful word: 'Housing 4HTEU-20L' -> HOUSING, 'GRP,HSG,...' -> HSG."""
+    """Group type: leading words up to the first one holding a digit.
+
+    'Housing 4HTEU-20L' -> HOUSING, 'GRP,HSG,4HTE-15' -> HSG, 'Housing parts' -> HOUSING PARTS.
+    """
     words = [w for w in re.split(r"[\s,]+", (description or "").upper()) if w]
     if words and words[0] == "GRP":
         words = words[1:]
-    return words[0] if words else ""
+    out = []
+    for w in words:
+        if any(ch.isdigit() for ch in w):
+            break
+        out.append(w)
+    return " ".join(out)
 
 
 def mixed_units(lines: pd.DataFrame) -> list[dict]:
