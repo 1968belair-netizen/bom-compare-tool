@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
@@ -77,11 +78,15 @@ def check_phantom_linking(macola, sap, run):
 
 
 def check_empty_phantom_physical_part(macola, sap, run):
-    physical = anomalies(run, "70821000", ["physical part"])
-    assert len(physical) == 1
-    assert anomalies(run, "70820000", ["physical part"]).empty  # housing phantom stays its own type
-    if "Severity" in physical:
-        assert physical.iloc[0]["Severity"] == "High"
+    # Layer 2 anomalies (package B); C wires them into the report's Anomalies sheet.
+    from bom_compare.groups import EMPTY_PHYSICAL, group_anomalies
+
+    found = pd.DataFrame(group_anomalies(macola.lines, sap.lines))
+    physical = found[found["part"] == "70821000"]
+    assert len(physical) == 1 and EMPTY_PHYSICAL in physical.iloc[0]["type"]
+    assert physical.iloc[0]["severity"] == "High"
+    housing = found[found["part"] == "70820000"]
+    assert len(housing) == 1 and EMPTY_PHYSICAL not in housing.iloc[0]["type"]
 
 
 def check_piston_subassembly(macola, sap, run):
@@ -98,11 +103,12 @@ def check_screw_number(macola, sap, run):
 
 
 def check_screw_suggestion(macola, sap, run):
-    from bom_compare.matching import match_parts  # package B
+    from bom_compare.matching import MATCHED, run_layer2  # package B
 
-    table = match_parts(macola.lines, sap.lines)
+    table = run_layer2(macola.lines, sap.lines).parts
     pair = table[(table["Macola part"] == "70050006") & (table["SAP part"] == "70050007")]
-    assert len(pair) == 1
+    assert len(pair) == 1, table
+    assert pair.iloc[0]["Status"] != MATCHED  # never auto-accepted
     assert "suggest" in (str(pair.iloc[0]["Method"]) + str(pair.iloc[0]["Status"])).lower()
 
 

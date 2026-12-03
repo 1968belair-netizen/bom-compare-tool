@@ -11,11 +11,11 @@ _Updated 2026-12-03._
 - Decisions E1–E6 in `docs/questions.md`.
 
 ## Updated after A (#7) and the SAP loader fix (#5) merged
-- Known-case Macola frames now use the real SQL aliases. All A and SAP-rule cases pass; their xfail markers are gone. 14 of 17 cases pass; 3 wait on B.
+- Known-case Macola frames now use the real SQL aliases. All A and SAP-rule cases pass; their xfail markers are gone. All 17 cases pass after B (#6) merged: the physical-part and screw-suggestion cases call B's `group_anomalies` and `run_layer2` directly until C puts Layer 2 into the report.
 - No-drop check follows 9.6.3: active part lines compared once; inactive lines marked, not compared, and on 'Inactive in Macola' once if that sheet exists.
 - Printed report read by position (laptop layout), B/L item cross-check. Golden file regenerated.
 
 ## Waiting / next
-- When B merges: check `screw_suggestion`, `same_contents_group`, `empty_phantom_physical_part` against B's real signatures and drop the markers.
+- When C wires Layer 2 into the report: point `empty_phantom_physical_part` at the report's Anomalies table instead of `group_anomalies`.
 - If C renames sheets, update `ALL_LINES_SHEET` / `LAYER1_SHEETS` / `INACTIVE_SHEET` in `validation.py`; C should call `check_workbook_lines` from `pipeline.run` (E6). C regenerates the golden file.
 - Laptop: run `validate macola-load` on 4HTE-15-2NU-0K against its printed report, then fill `docs/VALIDATION.md`.

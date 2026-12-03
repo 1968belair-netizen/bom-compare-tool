@@ -105,12 +105,12 @@ The cases jacob found by hand are rebuilt with fake numbers in
 | Empty expected phantom | "Phantom with no components" | |
 | Only the empty phantom flagged | phantom with components not flagged | |
 | SAP phantom linking | components under their phantom | |
-| Empty phantom on a physical part | high-severity anomaly, separate from housings | Layer 2 |
+| Empty phantom on a physical part | high-severity anomaly, separate from housings | |
 | Piston subassembly vs part | "Group in one system, single part in the other" | |
 | Cylinder head GRP vs single line | same | |
 | M8×16 screw number difference | Missing in SAP + Missing in Macola | |
-| M8×16 suggestion | suggested pair, never auto-accepted | Layer 2 |
-| Same contents, different group number | Group map status | Layer 2 |
+| M8×16 suggestion | suggested pair, never auto-accepted | |
+| Same contents, different group number | Group map status | |
 | Oil 0.7 GA vs 2.6 L | Converted match | |
 | Dash strip (708072-35 = 70807235) | Match | |
 | Both original numbers shown | Layer 1 shows both as given | |

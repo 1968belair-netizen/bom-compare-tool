@@ -152,7 +152,6 @@ CASES = [
         macola=_COMMON_M + [M(1, "70021000", "NAMEPLATE", 1)],
         sap=_COMMON_S + [S("70821000", "Nameplate TST", 1, phantom="X", level="1", path="1"),
                          S("70820000", "Housing TST D34", 1, phantom="X", level="1", path="2")],
-        needs="B",
     ),
     KnownCase(
         "piston_subassembly", "Piston/rod subassembly in Macola, single part in SAP", "9.4.3",
@@ -185,7 +184,6 @@ CASES = [
         sap=_COMMON_S + [S("70850000", "Housing complete", 1, phantom="X", level="1", path="1"),
                          S("70050001", "Housing casting", 1, level="1", path="1"),
                          S("70050007", "Screw M8x16-10.9", 8, level="1", path="1")],
-        needs="B",
     ),
     KnownCase(
         "same_contents_group", "Same group contents under a different group number", "9.4.3 / B.1",
@@ -195,7 +193,6 @@ CASES = [
         sap=_COMMON_S + [S("70850000", "Housing complete", 1, phantom="X", level="1", path="1"),
                          S("70050001", "Housing casting", 1, level="1", path="1"),
                          S("70050002", "Gasket", 2, level="1", path="1")],
-        needs="B",
     ),
     KnownCase(
         "oil_ga_l", "Oil 0.7 GA in Macola vs 2.6 L in SAP", "9.4.3 / 9.2",
