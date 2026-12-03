@@ -34,6 +34,18 @@ def manifest_text(exe: Path) -> str:
     return ""
 
 
+def version_strings(exe: Path) -> dict:
+    import pefile
+
+    pe = pefile.PE(str(exe))
+    out = {}
+    for info in getattr(pe, "FileInfo", []) or []:
+        for entry in info:
+            for table in getattr(entry, "StringTable", []) or []:
+                out.update({k.decode(errors="replace"): v.decode(errors="replace") for k, v in table.entries.items()})
+    return out
+
+
 def upx_sections(exe: Path) -> list[str]:
     import pefile
 
@@ -59,6 +71,12 @@ def check(folder: Path, expect_config: bool) -> list[str]:
             problems.append("exe manifest does not request asInvoker")
         if 'requireAdministrator' in man or 'highestAvailable' in man:
             problems.append("exe manifest asks for admin rights")
+        info = version_strings(exe)
+        for key, want in (("CompanyName", "BITZER US"), ("ProductName", "BOM Comparison Tool")):
+            if info.get(key) != want:
+                problems.append(f"version info {key} is {info.get(key)!r}, expected {want!r}")
+        if not info.get("FileVersion"):
+            problems.append("version info FileVersion missing")
         bad = upx_sections(exe)
         if bad:
             problems.append(f"UPX-packed sections in exe: {bad}")

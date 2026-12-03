@@ -4,7 +4,8 @@
 
 Result: dist\\BOMCompare\\ with BOMCompare.exe, _internal\\, README_BOMCompare.txt,
 SOP_BOMCompare.html and images\\ (same layout as RMA Tools). No config.local.ini:
-that is added only by build_release.py on the laptop.
+users copy theirs next to BOMCompare.exe. Releases are built ONLY in GitHub Actions
+(build.yml, artifact BOMCompare-windows); never build or launch the exe on the laptop.
 One-folder (not one-file) on purpose: one-file unpacks into %TEMP% on every start,
 which endpoint protection such as SentinelOne tends to block. UPX is off for the
 same reason. PyInstaller runs in this Python process; no subprocess is used.
@@ -20,6 +21,47 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "BOMCompare"
 LOGO = ROOT / "src" / "bom_compare" / "ui" / "assets" / "bitzer_logo.png"
 ICON = ROOT / "build" / "bomcompare.ico"
+VERSION_FILE = ROOT / "build" / "version_info.txt"
+COMPANY = "BITZER US"
+PRODUCT = "BOM Comparison Tool"
+
+
+def app_version() -> str:
+    sys.path.insert(0, str(ROOT / "src"))
+    from bom_compare import __version__
+
+    return __version__
+
+
+def version_tuple(v: str) -> tuple:
+    parts = [int(p) for p in v.split(".")[:4] if p.isdigit()]
+    return tuple((parts + [0, 0, 0, 0])[:4])
+
+
+def make_version_file(path: Path = VERSION_FILE, version: str | None = None) -> Path:
+    """Windows version resource (Properties > Details): company, product, file version."""
+    version = version or app_version()
+    t = version_tuple(version)
+    dotted = ".".join(str(x) for x in t)
+    text = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={t}, prodvers={t}, mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', '{COMPANY}'),
+      StringStruct('FileDescription', '{PRODUCT} (Macola vs SAP, read-only)'),
+      StringStruct('FileVersion', '{dotted}'),
+      StringStruct('InternalName', '{APP_NAME}'),
+      StringStruct('OriginalFilename', '{APP_NAME}.exe'),
+      StringStruct('ProductName', '{PRODUCT}'),
+      StringStruct('ProductVersion', '{version}')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def make_icon(logo: Path = LOGO, icon: Path = ICON) -> Path:
@@ -55,7 +97,8 @@ def pyinstaller_args() -> list[str]:
         "--hidden-import", "pyodbc",  # macola_sql imports it lazily inside connect()
     ]
     assets = ROOT / "src" / "bom_compare" / "ui" / "assets"  # BITZER logo for the header band
-    args += ["--add-data", f"{assets}{os.pathsep}bom_compare/ui/assets", "--icon", str(ICON)]
+    args += ["--add-data", f"{assets}{os.pathsep}bom_compare/ui/assets", "--icon", str(ICON),
+             "--version-file", str(VERSION_FILE)]
     sql_dir = ROOT / "sql"
     if sql_dir.is_dir():  # macola_sql reads its queries from _MEIPASS/sql when frozen
         args += ["--add-data", f"{sql_dir}{os.pathsep}sql"]
@@ -93,6 +136,7 @@ def build() -> Path:
     shots = ROOT / "build" / "sop_images"
     make_screenshots.make(shots)
     make_icon()
+    make_version_file()
     PyInstaller.__main__.run(pyinstaller_args())
     assemble(DIST, shots)
     return DIST

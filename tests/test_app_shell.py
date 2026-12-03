@@ -184,47 +184,6 @@ def test_folder_check_flags_problems(tmp_path):
     assert "config.local.ini missing (release build needs it)" in check(tmp_path / "empty", expect_config=True)
 
 
-# ---------------------------------------------------------------- release build (laptop)
-
-def test_release_zip_name_and_layout(tmp_path):
-    rel = _load("build_release")
-    folder = tmp_path / "dist" / "BOMCompare"
-    (folder / "_internal").mkdir(parents=True)
-    (folder / "BOMCompare.exe").write_bytes(b"fake")
-    z = rel.zip_folder(folder, out_dir=tmp_path / "output", today=dt.date(2026, 12, 3))
-    assert z.name == "BOMCompare_20261203.zip"
-    with zipfile.ZipFile(z) as zf:
-        assert "BOMCompare/BOMCompare.exe" in zf.namelist()
-
-
-def test_release_refuses_missing_or_placeholder_config(tmp_path):
-    rel = _load("build_release")
-    with pytest.raises(SystemExit, match="not found"):
-        rel.check_config(tmp_path / "config.local.ini")
-    cfg = tmp_path / "config.local.ini"
-    cfg.write_text("[macola]\nserver = YOUR_SQL_SERVER\ndatabase = YOUR_DATABASE\n", encoding="utf-8")
-    with pytest.raises(Exception, match="server"):
-        rel.check_config(cfg)
-
-
-def test_release_outputs_are_gitignored():
-    _load("build_release").check_ignored()
-
-
-def test_release_script_never_uploads():
-    """No network or git modules in the release script: the zip stays on the laptop."""
-    import ast
-
-    tree = ast.parse((ROOT / "packaging" / "build_release.py").read_text(encoding="utf-8"))
-    mods = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            mods |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            mods.add(node.module.split(".")[0])
-    assert not mods & {"requests", "urllib", "http", "socket", "ftplib", "smtplib", "git", "github", "subprocess"}
-
-
 def test_screenshot_size_check():
     check = _load("make_screenshots").check_size
     check((800, 650), (800, 650), (800, 650), (790, 640))
@@ -257,6 +216,33 @@ def test_form_uses_tahoma_and_strong_status_colours():
     from bom_compare.ui import style
 
     assert style.FONT == "Tahoma" and style.SIZE >= 10
-    assert style.BANNER_COLORS[True][0] == style.OK_GREEN and style.BANNER_COLORS[False][0] == style.ERROR_RED
+    assert style.BANNER_COLORS[True][0] == style.BANNER_OK_BG and style.BANNER_COLORS[False][0] == style.BANNER_BAD_BG
+    assert style.FALLBACK_FONT == "Arial"
     src = (ROOT / "src" / "bom_compare" / "ui" / "form.py").read_text(encoding="utf-8")
     assert "Segoe UI" not in src and "style.apply(master)" in src
+
+
+def test_exe_gets_version_info(tmp_path):
+    build = _load("build")
+    text = build.make_version_file(tmp_path / "v.txt", version="0.9.0").read_text(encoding="utf-8")
+    assert "StringStruct('CompanyName', 'BITZER US')" in text
+    assert "StringStruct('ProductName', 'BOM Comparison Tool')" in text
+    assert "filevers=(0, 9, 0, 0)" in text
+    assert "--version-file" in build.pyinstaller_args()
+
+
+def test_release_is_built_in_actions_only():
+    assert not (ROOT / "packaging" / "build_release.py").exists()
+    wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "name: BOMCompare-windows\n" in wf and 'tags: ["v*"]' in wf
+
+
+def test_app_uses_no_ctypes():
+    import ast
+
+    for path in (ROOT / "src").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                assert not any(a.name.split(".")[0] == "ctypes" for a in node.names), path
+            if isinstance(node, ast.ImportFrom):
+                assert (node.module or "").split(".")[0] != "ctypes", path

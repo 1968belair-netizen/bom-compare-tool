@@ -1,15 +1,20 @@
 name: build-windows
 
-# Test build of the one-folder Windows app (RMA Tools layout), WITHOUT config.local.ini.
-# Takes the SOP screenshots, builds, checks the folder (asInvoker, no UPX, README/SOP/images,
-# no config), runs the exe once with --self-test on synthetic data, and uploads the zip
-# as artifact BOMCompare-windows-test. Release zips are built on the laptop only
-# (packaging/build_release.py) and are never uploaded.
+# THE release build of the one-folder Windows app (RMA Tools layout). Releases are built only here,
+# never on the laptop. No config.local.ini inside: users copy theirs next to BOMCompare.exe.
+# Takes the SOP screenshots, builds, checks the folder (asInvoker, no UPX, version info,
+# README/SOP/images/logo, no config), runs the exe once with --self-test on synthetic data on the
+# runner, and uploads the zip as artifact BOMCompare-windows. A v* tag on main marks a release.
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write   # publish the GitHub Release on v* tags
 
 jobs:
   package:
@@ -39,11 +44,37 @@ jobs:
       - name: Zip app folder
         shell: pwsh
         run: |
+          $ver = python -c "import sys; sys.path.insert(0, 'src'); import bom_compare; print(bom_compare.__version__)"
           $sha = "${{ github.sha }}".Substring(0, 7)
-          Compress-Archive -Path "dist\BOMCompare" -DestinationPath "BOMCompare_test_$sha.zip"
-          "ZIP=BOMCompare_test_$sha.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tagver = "${{ github.ref_name }}".TrimStart("v")
+            if ($tagver -ne $ver) { throw "Tag ${{ github.ref_name }} does not match bom_compare.__version__ $ver" }
+            $name = "BOMCompare_$ver.zip"
+          } else {
+            $name = "BOMCompare_v${ver}_$sha.zip"
+          }
+          Compress-Archive -Path "dist\BOMCompare" -DestinationPath $name
+          "ZIP=$name" | Out-File -FilePath $env:GITHUB_ENV -Append
       - uses: actions/upload-artifact@v4
         with:
-          name: BOMCompare-windows-test
+          name: BOMCompare-windows
           path: ${{ env.ZIP }}
-          retention-days: 30
+          retention-days: 90
+      - name: Publish GitHub Release (v* tags only)
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = @"
+          BOMCompare $tag - Macola vs SAP BOM check (read-only).
+
+          1. Download $env:ZIP below and save it to Documents.
+          2. Right-click it > Properties > tick Unblock > OK. Then Extract All.
+          3. Copy your config.local.ini next to BOMCompare.exe (the zip has no config).
+          4. Double-click BOMCompare.exe. If SmartScreen appears: More info > Run anyway.
+
+          Instructions with pictures: SOP_BOMCompare.html in the folder. Built by GitHub Actions run ${{ github.run_id }}.
+          "@
+          gh release create $tag $env:ZIP --repo "${{ github.repository }}" --title "BOMCompare $tag" --notes $notes --latest --verify-tag

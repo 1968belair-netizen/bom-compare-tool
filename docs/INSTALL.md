@@ -12,14 +12,14 @@ BOMCompare\
   README_BOMCompare.txt
   SOP_BOMCompare.html
   images\
-  config.local.ini        (release zip only)
+  config.local.ini        (you copy it in; never in the zip)
   bomcompare_log.txt      (created when it runs)
   bomcompare_crash.txt    (only after an unexpected error)
 ```
 
-## A. Install for users (release zip)
+## A. Install for users
 
-1. Save `BOMCompare_<yyyymmdd>.zip` to your **Documents** folder.
+1. Save the `BOMCompare_v<version>_<commit>.zip` from the BOMCompare-windows artifact to your **Documents** folder.
 2. Right-click the zip > **Properties**. If there is an **Unblock** box at the bottom, tick it and click **OK**.
 3. Right-click the zip > **Extract All...** > **Extract**.
 4. Open the extracted **BOMCompare** folder and double-click **BOMCompare.exe**.
@@ -31,27 +31,16 @@ BOMCompare\
 Updating: close BOMCompare, delete the old BOMCompare folder, repeat steps 1 to 5. Reports are kept
 (they are in `Documents\BOM Comparison Output`).
 
-## B. Make the release zip (Jacob's laptop, Claude Code)
+## B. Where releases come from
 
-Run in the repository folder. Needs `config.local.ini` filled in, in the repository folder.
+Releases are built **only in GitHub Actions**, never on the laptop (SentinelOne quarantined a locally built exe).
+No thread launches, self-tests or builds an .exe on the laptop; only Jacob double-clicks the app.
 
-```
-git pull
-python -m pip install -r requirements-build.txt
-python packaging\build_release.py
-```
-
-1. It takes the SOP screenshots (fake data; a window flashes for a few seconds), builds `dist\BOMCompare\`,
-   copies `config.local.ini` into it, checks the folder, and writes `output\BOMCompare_<yyyymmdd>.zip`.
-2. `output\` and `dist\` are gitignored. Never commit or upload the zip: it contains `config.local.ini`.
-3. Install it yourself with section A, then run the quick check in section D.
-
-## C. Test build from GitHub Actions (no config, for checking only)
-
-1. Open <https://github.com/1968belair-netizen/bom-compare-tool/actions/workflows/build.yml>.
-2. Click the newest green run on `main`, scroll to **Artifacts**, download **BOMCompare-windows-test**.
-3. The zip inside is `BOMCompare_test_<commit>.zip`. Install it with section A.
-   The bar is red (`config.local.ini not found`) because the test build has no config; a saved Macola file still works.
+1. Open the release run named in the release note (e.g. tag `v0.9.0`), or
+   <https://github.com/1968belair-netizen/bom-compare-tool/actions/workflows/build.yml> and the newest green run on `main`.
+2. Scroll to **Artifacts** and download **BOMCompare-windows**. It contains `BOMCompare_v<version>_<commit>.zip`.
+3. The zip has **no config**. After extracting, copy your `config.local.ini` next to `BOMCompare.exe`.
+4. Install it with section A.
 
 ## D. Quick check of any install
 
