@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 
 import synthetic_boms as syn
 from bom_compare import pipeline
+from bom_compare.sheets import read_report_sheet, read_report_sheets
 from bom_compare.pipeline import PipelineError, RunOptions, parse_date, run, run_full
 
 
@@ -48,7 +49,7 @@ def test_as_of_recorded(files, tmp_path):
 
 def test_previous_report_round_trip(files, tmp_path):
     first = run(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "1.xlsx"))
-    sheets = pd.read_excel(first, sheet_name=None, dtype=str, keep_default_na=False)
+    sheets = read_report_sheets(first, ["Cross-reference", "Overrides", "Unit map"], as_text=True)
     sheets["Cross-reference"] = pd.DataFrame(
         [["70000106", "70000107", "Y", "jacob", "same M8x16 screw"]],
         columns=sheets["Cross-reference"].columns)
@@ -65,7 +66,7 @@ def test_previous_report_round_trip(files, tmp_path):
     assert res.run.crossref.iloc[0]["SAP part"] == "70000107"
     assert res.run.overrides.iloc[0]["Part"] == "70000120"
     assert ("FT", "M", 0.3048, "convert", "added") in res.run.unit_map.rows
-    again = pd.read_excel(res.path, sheet_name="Cross-reference", dtype=str)
+    again = read_report_sheet(res.path, "Cross-reference", as_text=True)
     assert again.iloc[0]["Macola part"] == "70000106"  # carried forward to the next report
 
 
@@ -124,7 +125,7 @@ def test_layer2_stub_is_wired(files, tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "_optional", lambda name: mods.get(name))
     res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
     assert res.run.layer2_built and len(res.run.group_map) == 1
-    gm = pd.read_excel(res.path, sheet_name="Group map", dtype=str)
+    gm = read_report_sheet(res.path, "Group map", as_text=True)
     assert gm.iloc[0]["Status"] == "Same contents, different number"
 
 

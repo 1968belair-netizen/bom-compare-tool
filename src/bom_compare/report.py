@@ -47,7 +47,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
-from . import order_issues
+from . import order_issues, sheets
 from .normalize import normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
@@ -133,37 +133,46 @@ EXTRA_LINE = "Extra line – review"
 
 # ---------------------------------------------------------------- colours
 
-GREEN, YELLOW, ORANGE, RED, BLUE, GREY = "C6EFCE", "FFF2CC", "F8CBAD", "FFC7CE", "DDEBF7", "E7E6E6"
-HEADER_FILL = "1F4E78"
-MACOLA_HEAD = "2F5597"
-SAP_HEAD = "548235"
+# Readability first (jacob, 2026-12-03): strong red / orange / green, always next to a text status,
+# so the meaning survives black-and-white printing. These are not BITZER shades on purpose.
+GREEN = "8FD18F"   # Match
+ORANGE = "FFB347"  # Review
+RED = "FF6F6F"     # High
+YELLOW = ORANGE    # older name for Review
+BLUE = "DCE6F1"    # group / phantom header rows on 'Side by side'
+GREY = "D9D9D9"    # not compared (other-model phantom lines)
+HEADER_FILL = "D9D9D9"  # grey column headers, black bold text
+BAND_FILL = "A6A6A6"    # Macola / SAP / Result band on 'Side by side'
+TITLE_COLOR = "14231E"  # BITZER logo colour, used for sheet titles
 BANNER_RED = "C00000"
 BANNER_GREEN = "375623"
+FONT = "Tahoma"
 
 STATUS_FILL = {
     MATCH: GREEN,
     CONVERTED_MATCH: YELLOW,
-    UNIT_MISMATCH: ORANGE,
-    QTY_DIFFERS: ORANGE,
+    UNIT_MISMATCH: RED,
+    QTY_DIFFERS: RED,
     MISSING_IN_SAP: RED,
     MISSING_IN_MACOLA: RED,
     INACTIVE_IN_MACOLA: RED,
     order_issues.OTHER_MODEL: GREY,
     GROUP_SAME: BLUE,
     TYPE_DIFFERS: YELLOW,
-    GROUP_ONLY_MACOLA: RED,
-    GROUP_ONLY_SAP: RED,
+    GROUP_ONLY_MACOLA: ORANGE,
+    GROUP_ONLY_SAP: ORANGE,
     EXTRA_LINE: YELLOW,
 }
-SEVERITY_FILL = {"High": RED, "Review": YELLOW, "": GREEN}
+SEVERITY_FILL = {"High": RED, "Review": ORANGE, "": GREEN}
 
 LEGEND = [
-    (GREEN, "Match", "Same part, same quantity per model (EA = PC)."),
-    (YELLOW, "Review", "Converted unit, grouping or type difference: a person should look."),
-    (ORANGE, "Quantity / unit differs", "Same part, different quantity, or units that can't be converted."),
-    (RED, "Missing", "Part or group found in one system only."),
-    (BLUE, "Group row", "Group / phantom / subassembly header; its parts are compared one by one."),
+    (RED, "High", "Missing part, different quantity, units that can't be converted, or an order issue."),
+    (ORANGE, "Review", "Converted unit, grouping or type difference: a person should look."),
+    (GREEN, "Match", "Same part, same quantity per compressor (EA = PC)."),
+    (BLUE, "Group row", "Group, phantom or subassembly header; its parts are compared one by one."),
+    (GREY, "Not compared", "Lines of another model's phantom on the SAP order (order issue)."),
 ]
+# Every coloured row also carries its status in words ('Status' or 'Severity' column).
 
 STATUS_MEANING = {
     MATCH: "Same part, same quantity per model.",
@@ -175,7 +184,7 @@ STATUS_MEANING = {
     INACTIVE_IN_MACOLA: "In SAP, but inactive or out of date in Macola.",
 }
 
-NOT_VALIDATED = "NOT VALIDATED: not for management. The plan 9.4 validation gate has not been passed."
+NOT_VALIDATED = "Not validated: not for management. The plan 9.4 validation gate has not been passed."
 
 
 class NoSilentDropsError(AssertionError):
@@ -757,22 +766,31 @@ def _summary_facts(run: ComparisonRun, macola, sap, as_of) -> dict:
 
 
 # ---------------------------------------------------------------- Excel
+#
+# Layout (sheets.py): row 1 title band (sheet title in capitals, logo on the right), row 2 a
+# one-line description, row 3 the column headers (row 4 on 'Side by side'). Tahoma, at least
+# 10 pt for data and 11 pt bold for headers, headers wrapped instead of shrunk, normal case
+# everywhere except sheet titles. Readability wins over the BITZER style guide (decisions.md).
 
 THIN = Side(style="thin", color="BFBFBF")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+BAND_LINE = Side(style="medium", color=TITLE_COLOR)
 WIDTHS = {
-    "Part": 14, "Status": 22, "Severity": 9, "Category": 13, "Note": 42, "Detail": 55,
-    "Path": 45, "Paths": 40, "Macola paths": 40, "SAP paths": 40, "Item": 34, "Value": 80,
-    "Lvl": 4, "Lvl ": 4, "Macola number": 15, "SAP number": 20, "Macola description": 30,
-    "SAP description": 30, "Description": 32, "Macola type": 13, "SAP type": 13,
-    "Macola line": 7, "SAP line": 7, "Line": 7, "Level": 6, "Source": 8, "Input row": 7,
-    "Macola lines": 10, "SAP lines": 10, "Phantom evidence": 30, "Suggestion detail": 40,
-    "Reason": 24, "Finding": 30, "Role": 22, "Number as given": 15, "Part (matching key)": 14,
+    "Part": 16, "Status": 24, "Severity": 11, "Category": 14, "Note": 45, "Detail": 60,
+    "Path": 45, "Paths": 40, "Macola paths": 40, "SAP paths": 40, "Item": 36, "Value": 80,
+    "Lvl": 9, "Lvl ": 9, "Macola number": 17, "SAP number": 21, "Macola description": 32,
+    "SAP description": 32, "Description": 34, "Macola type": 14, "SAP type": 14,
+    "Macola line": 10, "SAP line": 10, "Line": 9, "Level": 8, "Source": 10, "Input row": 10,
+    "Macola lines": 12, "SAP lines": 12, "Phantom evidence": 32, "Suggestion detail": 40,
+    "Reason": 26, "Finding": 32, "Role": 30, "Number as given": 17, "Part (matching key)": 16,
+    "Type": 32, "Macola group": 30, "SAP group": 30,
 }
 TEXT_COLUMNS = {"Part", "Number as given", "Part (matching key)", "Macola number", "SAP number",
                 "Macola part", "SAP part", "Macola group", "SAP group", "Suggested match", "From unit",
                 "To unit"}
 QTY_COLUMNS_HINT = ("qty", "Qty", "Difference", "Factor")
+LOGO_FILE = Path(__file__).resolve().parent / "ui" / "assets" / "bitzer_logo.png"  # same file the form uses; the build ships it
+LOGO_HEIGHT_PX = 38
 
 
 def write_workbook(run: ComparisonRun, path) -> Path:
@@ -782,40 +800,101 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     wb.remove(wb.active)
     s = run.summary or {}
     head = f"{s.get('model', '')} vs SAP {s.get('sap_material', '')}".strip()
-    banner = "DRAFT – NOT VALIDATED" if not run.validated else "Validated"
+    banner = "Draft – not validated" if not run.validated else "Validated"
+    guide = dict(SHEET_GUIDE)
 
     _summary_sheet(wb, run)
-    _side_sheet(wb, run)
-    _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, status_col="Status")
-    _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, status_col="Status")
+    _side_sheet(wb, run, guide[SIDE_BY_SIDE])
+    _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
+    moved = ""
     if run.other_model:
-        ws = wb[DISCREPANCIES]
-        note = (f"{run.other_model_line_count} SAP line(s) under {len(run.other_model)} other-model phantom(s) "
-                f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
-                "they belong to another model on the SAP order, so they are not BOM differences. "
-                "They are still listed on 'All lines' and 'Side by side'.")
-        ws.cell(row=ws.max_row + 2, column=1, value=note).font = Font(italic=True, color="7F7F7F")
-    _table(wb, GROUP_MAP, run.group_map, list(run.group_map.columns) or GROUP_MAP_COLUMNS,
+        moved = (f" {run.other_model_line_count} SAP line(s) of {len(run.other_model)} other-model phantom(s) "
+                 f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
+                 "they belong to another model on the SAP order, not to this BOM.")
+    _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, guide[DISCREPANCIES] + moved, status_col="Status")
+    _table(wb, GROUP_MAP, run.group_map, list(run.group_map.columns) or GROUP_MAP_COLUMNS, guide[GROUP_MAP],
            status_col="Status" if "Status" in run.group_map.columns else None,
-           empty_note=None if run.layer2_built else
-           "Layer 2 (group matching by contents) is not built into this version yet.")
-    _table(wb, UNMATCHED, run.unmatched, UNMATCHED_COLUMNS,
+           empty_note=None if run.layer2_built else "Layer 2 (group matching) did not run.")
+    _table(wb, UNMATCHED, run.unmatched, UNMATCHED_COLUMNS, guide[UNMATCHED],
            empty_note="Every part has a number match on the other side.")
-    _table(wb, ANOMALIES, run.anomalies, list(run.anomalies.columns), status_col="Severity",
+    _table(wb, ANOMALIES, run.anomalies, list(run.anomalies.columns), guide[ANOMALIES], status_col="Severity",
            empty_note="No anomalies found.")
-    _table(wb, INACTIVE, run.inactive, INACTIVE_COLUMNS, highlight=("Finding", RED),
+    _table(wb, INACTIVE, run.inactive, INACTIVE_COLUMNS, guide[INACTIVE], highlight=("Finding", RED),
            empty_note="No inactive Macola lines on the as-of date.")
-    _table(wb, ALL_LINES, run.all_lines, ALL_LINES_COLUMNS)
-    _table(wb, CROSSREF, run.crossref, list(run.crossref.columns), editable=True)
-    _table(wb, OVERRIDES, run.overrides, list(run.overrides.columns), editable=True)
-    _table(wb, UNIT_MAP, run.unit_map.to_frame(), UNIT_MAP_COLUMNS, editable=True)
-    _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"])
+    _table(wb, ALL_LINES, run.all_lines, ALL_LINES_COLUMNS, guide[ALL_LINES])
+    _table(wb, CROSSREF, run.crossref, list(run.crossref.columns), guide[CROSSREF])
+    _table(wb, OVERRIDES, run.overrides, list(run.overrides.columns), guide[OVERRIDES])
+    _table(wb, UNIT_MAP, run.unit_map.to_frame(), UNIT_MAP_COLUMNS, guide[UNIT_MAP])
+    _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"], guide[RUN_INFO])
 
+    logo = _logo_bytes()
     for ws in wb.worksheets:
         _print_setup(ws, head, banner, portrait=ws.title in (SUMMARY, RUN_INFO))
+        _apply_font(ws)
+        if logo:
+            _place_logo(ws, logo)
     wb.active = 0
     wb.save(path)
     return path
+
+
+# ---- shared pieces
+
+def _title_band(ws, description: str, width: int) -> None:
+    """Row 1: sheet title in capitals; row 2: one-line description. Band spans `width` columns."""
+    c = ws.cell(row=sheets.TITLE_ROW, column=1, value=sheets.title(ws.title))
+    c.font = Font(name=FONT, size=14, bold=True, color=TITLE_COLOR)
+    c.alignment = Alignment(vertical="center")
+    ws.row_dimensions[sheets.TITLE_ROW].height = 34
+    for col in range(1, max(width, 1) + 1):
+        ws.cell(row=sheets.TITLE_ROW, column=col).border = Border(bottom=BAND_LINE)
+    d = ws.cell(row=sheets.DESCRIPTION_ROW, column=1, value=description)
+    d.font = Font(name=FONT, size=10, italic=True, color="404040")
+    d.alignment = Alignment(vertical="center")
+    ws.row_dimensions[sheets.DESCRIPTION_ROW].height = 18
+
+
+def _header_cell(cell, fill: str = HEADER_FILL) -> None:
+    cell.font = Font(name=FONT, size=11, bold=True, color="000000")
+    cell.fill = PatternFill("solid", fgColor=fill)
+    cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
+    cell.border = BOX
+
+
+def _apply_font(ws) -> None:
+    """Tahoma everywhere, never below 10 pt; keeps bold / italic / colour / larger sizes already set."""
+    for row in ws.iter_rows():
+        for c in row:
+            f = c.font
+            size = max(float(f.sz or 10), 10.0)
+            if f.name == FONT and (f.sz or 0) >= 10:
+                continue
+            c.font = Font(name=FONT, size=size, bold=f.b, italic=f.i, color=f.color, underline=f.u)
+
+
+def _logo_bytes() -> bytes | None:
+    """The BITZER logo scaled for the title band, or None (Pillow or the file missing: no logo, no error)."""
+    try:
+        from io import BytesIO
+
+        from PIL import Image as PILImage
+        with PILImage.open(LOGO_FILE) as im:
+            w = round(im.width * LOGO_HEIGHT_PX / im.height)
+            small = im.convert("RGB").resize((w, LOGO_HEIGHT_PX), PILImage.LANCZOS)
+            out = BytesIO()
+            small.save(out, format="PNG", optimize=True)
+            return out.getvalue()
+    except Exception:  # noqa: BLE001 - the logo is decoration only
+        return None
+
+
+def _place_logo(ws, data: bytes) -> None:
+    from io import BytesIO
+
+    from openpyxl.drawing.image import Image as XLImage
+    last = max(ws.max_column, 6 if ws.title == SUMMARY else 1)
+    img = XLImage(BytesIO(data))
+    ws.add_image(img, f"{get_column_letter(last)}{sheets.TITLE_ROW}")
 
 
 def _print_setup(ws, head: str, banner: str, portrait: bool = False) -> None:
@@ -834,15 +913,10 @@ def _print_setup(ws, head: str, banner: str, portrait: bool = False) -> None:
     ws.oddFooter.right.text = "Page &P of &N"
 
 
-def _header_cell(cell, fill: str = HEADER_FILL) -> None:
-    cell.font = Font(bold=True, color="FFFFFF")
-    cell.fill = PatternFill("solid", fgColor=fill)
-    cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
-    cell.border = BOX
-
-
-def _width(name: str) -> float:
-    return WIDTHS.get(name, max(10, min(28, len(str(name)) + 2)))
+def _width(name: str, label: str) -> float:
+    base = WIDTHS.get(name, 12)
+    # wide enough that a wrapped header needs at most two lines
+    return max(base, min(30, len(label) / 2 + 2))
 
 
 def _fill_for(status: str, severity: str | None = None):
@@ -852,13 +926,17 @@ def _fill_for(status: str, severity: str | None = None):
     return PatternFill("solid", fgColor=color) if color else None
 
 
-def _table(wb, title: str, frame: pd.DataFrame, columns: list, status_col: str | None = None,
-           editable: bool = False, empty_note: str | None = None, highlight: tuple | None = None) -> None:
+def _table(wb, title: str, frame: pd.DataFrame, columns: list, description: str,
+           status_col: str | None = None, empty_note: str | None = None, highlight: tuple | None = None) -> None:
     ws = wb.create_sheet(title)
-    ws.append(columns)
-    for cell in ws[1]:
-        _header_cell(cell, fill="7F6000" if editable else HEADER_FILL)
-    ws.row_dimensions[1].height = 30
+    if frame.empty and empty_note:
+        description = f"{description} {empty_note}"
+    _title_band(ws, description, len(columns))
+    h = sheets.HEADER_ROW
+    labels = [sheets.label(title, c) for c in columns]
+    for i, lab in enumerate(labels, start=1):
+        _header_cell(ws.cell(row=h, column=i, value=lab))
+    ws.row_dimensions[h].height = 32
     sev_idx = columns.index("Severity") if "Severity" in columns else None
     st_idx = columns.index(status_col) if status_col else None
     hl_idx = columns.index(highlight[0]) if highlight else None
@@ -875,22 +953,20 @@ def _table(wb, title: str, frame: pd.DataFrame, columns: list, status_col: str |
                 c.fill = fill
             c.border = BOX
             c.alignment = Alignment(vertical="top", wrap_text=isinstance(c.value, str) and "\n" in c.value)
-    if frame.empty and empty_note:
-        ws.cell(row=2, column=1, value=empty_note).font = Font(italic=True, color="7F7F7F")
-    ws.freeze_panes = "A2"
-    if ws.max_row > 1 and not (frame.empty and empty_note):
-        ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{ws.max_row}"
-    for i, name in enumerate(columns, start=1):
-        ws.column_dimensions[get_column_letter(i)].width = _width(name)
-    _formats(ws, columns, first_row=2)
-    ws.print_title_rows = "1:1"
+    ws.freeze_panes = f"A{h + 1}"
+    if ws.max_row > h:
+        ws.auto_filter.ref = f"A{h}:{get_column_letter(len(columns))}{ws.max_row}"
+    for i, (name, lab) in enumerate(zip(columns, labels), start=1):
+        ws.column_dimensions[get_column_letter(i)].width = _width(name, lab)
+    _formats(ws, columns, first_row=h + 1)
+    ws.print_title_rows = f"{h}:{h}"
 
 
 def _formats(ws, columns: list, first_row: int) -> None:
     for i, name in enumerate(columns, start=1):
         if name in TEXT_COLUMNS:
             fmt = "@"  # part numbers stay text so Excel can't turn 0700... into a number
-        elif any(h in name for h in QTY_COLUMNS_HINT):
+        elif any(hint in name for hint in QTY_COLUMNS_HINT):
             fmt = "#,##0.######"
         else:
             continue
@@ -900,34 +976,28 @@ def _formats(ws, columns: list, first_row: int) -> None:
             row[0].number_format = fmt
 
 
-def _side_sheet(wb, run: ComparisonRun) -> None:
+# ---- Side by side
+
+def _side_sheet(wb, run: ComparisonRun, description: str) -> None:
     ws = wb.create_sheet(SIDE_BY_SIDE)
     cols = SIDE_COLUMNS
     nm, ns = len(SIDE_MACOLA), len(SIDE_SAP)
-    # row 1: system headers
-    ws.cell(row=1, column=1, value="MACOLA")
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=nm)
-    ws.cell(row=1, column=nm + 1, value="SAP")
-    ws.merge_cells(start_row=1, start_column=nm + 1, end_row=1, end_column=nm + ns)
-    ws.cell(row=1, column=nm + ns + 1, value="RESULT")
-    ws.merge_cells(start_row=1, start_column=nm + ns + 1, end_row=1, end_column=len(cols))
-    for c, fill in ((1, MACOLA_HEAD), (nm + 1, SAP_HEAD), (nm + ns + 1, HEADER_FILL)):
-        _header_cell(ws.cell(row=1, column=c), fill)
-    # row 2: column headers (shortened; the system is in row 1)
-    for i, name in enumerate(cols, start=1):
-        label = name.replace("Macola ", "").replace("SAP ", "").strip()
-        if name in ("Macola line", "SAP line"):
-            label = name
-        cell = ws.cell(row=2, column=i, value=label[:1].upper() + label[1:])
-        _header_cell(cell, MACOLA_HEAD if i <= nm else SAP_HEAD if i <= nm + ns else HEADER_FILL)
-    ws.row_dimensions[2].height = 30
+    _title_band(ws, description, len(cols))
+    band, h = sheets.HEADER_ROW, sheets.HEADER_ROW + 1
+    for start, end, text in ((1, nm, "Macola"), (nm + 1, nm + ns, "SAP"), (nm + ns + 1, len(cols), "Result")):
+        ws.cell(row=band, column=start, value=text)
+        ws.merge_cells(start_row=band, start_column=start, end_row=band, end_column=end)
+        _header_cell(ws.cell(row=band, column=start), BAND_FILL)
+    labels = [sheets.label(SIDE_BY_SIDE, c) for c in cols]
+    for i, lab in enumerate(labels, start=1):
+        _header_cell(ws.cell(row=h, column=i, value=lab))
+    ws.row_dimensions[h].height = 32
 
     idx = {c: i for i, c in enumerate(cols)}
     divider = Side(style="medium", color="404040")
     for values in run.tree[cols].itertuples(index=False):
         ws.append([_cell(v) for v in values])
-        r = ws.max_row
-        row = ws[r]
+        row = ws[ws.max_row]
         status = row[idx["Status"]].value or ""
         fill = _fill_for(status)
         if status == GROUP_SAME or (not fill and (row[idx["Macola type"]].value in ("Group", "Subassembly")
@@ -946,33 +1016,36 @@ def _side_sheet(wb, run: ComparisonRun) -> None:
                 row[idx[num_col]].alignment = Alignment(indent=indent, vertical="top")
                 row[idx[desc_col]].alignment = Alignment(indent=indent, vertical="top", wrap_text=False)
             if row[idx[type_col]].value in ("Group", "Subassembly", "Phantom"):
-                row[idx[num_col]].font = Font(bold=True)
-                row[idx[desc_col]].font = Font(bold=True)
-        # thick line between Macola and SAP blocks
-        for c in (row[nm - 1], row[nm + ns - 1]):
+                row[idx[num_col]].font = Font(name=FONT, size=10, bold=True)
+                row[idx[desc_col]].font = Font(name=FONT, size=10, bold=True)
+        for c in (row[nm - 1], row[nm + ns - 1]):  # thick line between the Macola and SAP blocks
             c.border = Border(left=THIN, right=divider, top=THIN, bottom=THIN)
 
-    ws.freeze_panes = "B3"
-    if ws.max_row > 2:
-        ws.auto_filter.ref = f"A2:{get_column_letter(len(cols))}{ws.max_row}"
-    for i, name in enumerate(cols, start=1):
-        ws.column_dimensions[get_column_letter(i)].width = _width(name) if "qty" not in name else 10
-    _formats(ws, cols, first_row=3)
-    ws.print_title_rows = "1:2"
+    ws.freeze_panes = f"B{h + 1}"
+    if ws.max_row > h:
+        ws.auto_filter.ref = f"A{h}:{get_column_letter(len(cols))}{ws.max_row}"
+    for i, (name, lab) in enumerate(zip(cols, labels), start=1):
+        ws.column_dimensions[get_column_letter(i)].width = _width(name, lab)
+    _formats(ws, cols, first_row=h + 1)
+    ws.print_title_rows = f"{band}:{h}"
 
+
+# ---- Summary
 
 def _summary_sheet(wb, run: ComparisonRun) -> None:
     ws = wb.create_sheet(SUMMARY)
     s = run.summary or {}
-    widths = [30, 22, 12, 16, 16, 40]
+    widths = [40, 22, 14, 18, 18, 40]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ncol = len(widths)
-    r = 1
+    _title_band(ws, f"BOM comparison of Macola {s.get('model', '')} with SAP {s.get('sap_material', '')}. "
+                    "Start here; every number links to a detail sheet listed at the bottom.", ncol)
+    r = sheets.HEADER_ROW
 
     def put(row, col, value, bold=False, fill=None, color=None, size=None, wrap=False, italic=False):
         c = ws.cell(row=row, column=col, value=_cell(value))
-        c.font = Font(bold=bold, color=color, size=size, italic=italic)
+        c.font = Font(name=FONT, bold=bold, color=color, size=size or 10, italic=italic)
         if fill:
             c.fill = PatternFill("solid", fgColor=fill)
         c.alignment = Alignment(vertical="top", wrap_text=wrap)
@@ -981,15 +1054,22 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     def section(title):
         nonlocal r
         r += 1
-        c = put(r, 1, title, bold=True, color="FFFFFF", fill=HEADER_FILL)
+        c = put(r, 1, title, bold=True, size=11, fill=HEADER_FILL)
         for col in range(2, ncol + 1):
             ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=HEADER_FILL)
         r += 1
         return c
 
-    put(r, 1, f"BOM comparison: Macola {s.get('model', '')} vs SAP {s.get('sap_material', '')}", bold=True, size=16)
-    r += 1
-    banner = put(r, 1, run.validation, bold=True, color="FFFFFF",
+    def table_header(names, merge_last=False):
+        nonlocal r
+        for col, text in enumerate(names, start=1):
+            if text:
+                _header_cell(ws.cell(row=r, column=col, value=text))
+        if merge_last:
+            ws.merge_cells(start_row=r, start_column=len(names), end_row=r, end_column=ncol)
+        r += 1
+
+    banner = put(r, 1, run.validation, bold=True, size=11, color="FFFFFF",
                  fill=BANNER_GREEN if run.validated else BANNER_RED, wrap=True)
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
     banner.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -1015,26 +1095,27 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
 
     section("Headline")
     real = int((run.side_by_side["Severity"] == "High").sum()) if not run.side_by_side.empty else 0
-    for label, value, alarm in [
-        ("Real differences (high-severity parts)", real, bool(real)),
-        ("Other-model phantom lines (order issue)", run.other_model_line_count, bool(run.other_model)),
-        ("Other-model phantoms (one High finding each)", len(run.other_model), bool(run.other_model)),
+    table_header(["What", "Severity", "Count"])
+    for label, value, sev in [
+        ("Real differences (high-severity parts)", real, "High" if real else "None"),
+        ("Other-model phantom lines (order issue)", run.other_model_line_count,
+         "High" if run.other_model else "None"),
+        ("Other-model phantoms (one High finding each)", len(run.other_model), "High" if run.other_model else "None"),
     ]:
+        fill = RED if sev == "High" else None
         put(r, 1, label, bold=True)
-        put(r, 3, value, bold=alarm, fill=RED if alarm else None)
+        put(r, 2, sev, bold=sev == "High", fill=fill)
+        put(r, 3, value, bold=sev == "High", fill=fill)
         r += 1
 
-    section("Parts compared (Layer 1: flattened through groups)")
-    for col, h in enumerate(["Status", "Severity", "Parts", "Meaning"], start=1):
-        _header_cell(ws.cell(row=r, column=col if col < 4 else 4), "595959")
-    ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
-    r += 1
+    section("Parts compared (flattened through groups)")
+    table_header(["Status", "Severity", "Parts", "What it means"], merge_last=True)
     l1 = run.side_by_side
     for status in [MISSING_IN_SAP, MISSING_IN_MACOLA, INACTIVE_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]:
         n = int((l1["Status"] == status).sum()) if not l1.empty else 0
         fill = STATUS_FILL[status]
         put(r, 1, status, fill=fill)
-        put(r, 2, SEVERITY.get(status, "") or "OK", fill=fill)
+        put(r, 2, SEVERITY.get(status, "") or "Match", fill=fill)
         put(r, 3, n, bold=bool(n) and SEVERITY.get(status) == "High", fill=fill)
         put(r, 4, STATUS_MEANING.get(status, ""), fill=fill)
         ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
@@ -1043,7 +1124,7 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     for status, n in (other["Status"].value_counts().items() if not other.empty else []):
         sev = other.loc[other["Status"] == status, "Severity"].iloc[0]
         put(r, 1, status, fill=SEVERITY_FILL.get(sev))
-        put(r, 2, sev or "OK", fill=SEVERITY_FILL.get(sev))
+        put(r, 2, sev or "Match", fill=SEVERITY_FILL.get(sev))
         put(r, 3, int(n), fill=SEVERITY_FILL.get(sev))
         r += 1
     put(r, 1, "Total parts", bold=True)
@@ -1060,54 +1141,59 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         put(r, 1, "None found.", italic=True)
         r += 1
     else:
-        for col, h in enumerate(["SAP phantom", "Model", "Lines", "Description"], start=1):
-            _header_cell(ws.cell(row=r, column=col, value=h), "595959")
-        ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
-        r += 1
+        table_header(["SAP phantom", "Severity", "Lines", "Model", "Description"], merge_last=True)
         for p in run.other_model:
-            ws.cell(row=r, column=1, value=p.number).number_format = "@"
-            ws.cell(row=r, column=1).fill = PatternFill("solid", fgColor=RED)
-            put(r, 2, p.model, fill=RED)
+            c = put(r, 1, p.number, fill=RED)
+            c.number_format = "@"
+            put(r, 2, "High", bold=True, fill=RED)
             put(r, 3, p.line_count, fill=RED)
-            put(r, 4, p.description, fill=RED)
-            ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
+            put(r, 4, p.model, fill=RED)
+            put(r, 5, p.description, fill=RED)
+            ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=ncol)
             r += 1
         put(r, 1, "Each is one High finding on 'Anomalies'. Their lines are not compared and not counted "
                   "in 'Discrepancies'.", italic=True)
         r += 1
 
-    section("Groups (Layer 2: matched by contents)")
+    section("Groups (matched by contents)")
     gm = run.group_map
     if not run.layer2_built:
-        put(r, 1, "Not built into this version yet. Group rows are shown on 'Side by side'.", italic=True)
+        put(r, 1, "Group matching did not run. Group rows are shown on 'Side by side'.", italic=True)
         r += 1
     elif gm.empty:
         put(r, 1, "No groups found on either side.", italic=True)
         r += 1
     else:
+        table_header(["Status", "Severity", "Groups"])
         for status, n in gm["Status"].value_counts().items():
             sev_g = gm.loc[gm["Status"] == status, "Severity"].iloc[0] if "Severity" in gm else ""
             put(r, 1, status, fill=SEVERITY_FILL.get(sev_g))
-            put(r, 2, sev_g or "OK", fill=SEVERITY_FILL.get(sev_g))
+            put(r, 2, sev_g or "Match", fill=SEVERITY_FILL.get(sev_g))
             put(r, 3, int(n), fill=SEVERITY_FILL.get(sev_g))
             r += 1
 
     section("Other checks")
     inactive_in_sap = int((run.inactive["In SAP (active)"] == "Yes").sum()) if not run.inactive.empty else 0
-    for label, value in [
-        ("Anomalies, high severity", int((run.anomalies.get("Severity", pd.Series(dtype=str)) == "High").sum())),
-        ("Anomalies, review", int((run.anomalies.get("Severity", pd.Series(dtype=str)) != "High").sum())),
-        ("Inactive Macola lines (not compared)", len(run.inactive)),
-        ("SAP parts inactive in Macola", inactive_in_sap),
-        ("Unmatched parts (see suggestions)", len(run.unmatched)),
+    sev_col = run.anomalies.get("Severity", pd.Series(dtype=str))
+    table_header(["Check", "Severity", "Count"])
+    for label, value, high in [
+        ("Anomalies, high severity", int((sev_col == "High").sum()), True),
+        ("Anomalies, review", int((sev_col != "High").sum()), False),
+        ("Inactive Macola lines (not compared)", len(run.inactive), False),
+        ("SAP parts inactive in Macola", inactive_in_sap, True),
+        ("Unmatched parts (see suggestions)", len(run.unmatched), False),
     ]:
+        alarm = bool(value) and high
         put(r, 1, label, bold=True)
-        alarm = bool(value) and label.startswith(("SAP parts", "Anomalies, high"))
-        put(r, 3, value, bold=alarm, fill=RED if alarm else None)
+        put(r, 2, ("High" if alarm else "Review") if value else "None", bold=alarm,
+            fill=RED if alarm else (ORANGE if value else None))
+        put(r, 3, value, bold=alarm, fill=RED if alarm else (ORANGE if value else None))
         r += 1
     if not run.anomalies.empty:
-        for kind, n in run.anomalies["Type"].value_counts().items():
+        counts = run.anomalies.groupby(["Type", "Severity"], sort=False).size()
+        for (kind, sev_a), n in counts.items():
             put(r, 1, f"   {kind}")
+            put(r, 2, sev_a, fill=RED if sev_a == "High" else None)
             put(r, 3, int(n))
             r += 1
 
@@ -1117,18 +1203,16 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         put(r, 1, "No high-severity part differences.", italic=True)
         r += 1
     else:
-        for col, h in enumerate(["Status", "Part", "Macola qty / unit", "SAP qty / unit", "", "Description"],
-                                start=1):
-            if h:
-                _header_cell(ws.cell(row=r, column=col, value=h), "595959")
-        r += 1
+        table_header(["Status", "Part number", "Qty – Macola", "Qty – SAP", "Description"], merge_last=True)
         for _, t in top.iterrows():
             fill = _fill_for(t["Status"], t["Severity"]).fgColor.rgb[-6:]
             put(r, 1, t["Status"], fill=fill)
-            ws.cell(row=r, column=2, value=str(t["Part"])).number_format = "@"
+            c = put(r, 2, str(t.get("Macola number", "") or t.get("SAP number", "") or t["Part"]))
+            c.number_format = "@"
             put(r, 3, f"{_q(t['Macola qty'])} {t['Macola unit']}".strip())
             put(r, 4, f"{_q(t['SAP qty'])} {t['SAP unit']}".strip())
-            put(r, 6, t["Macola description"] or t["SAP description"])
+            put(r, 5, t["Macola description"] or t["SAP description"])
+            ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=ncol)
             r += 1
         more = int((l1["Severity"] == "High").sum()) - len(top)
         if more > 0:
@@ -1148,9 +1232,9 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         put(r, 1, f"{len(warnings)} warning(s): see 'Run info'.", color=BANNER_RED, bold=True)
         r += 1
 
-    section("Colour legend")
+    section("Colour legend (the status is always written next to the colour)")
     for color, name, meaning in LEGEND:
-        put(r, 1, name, fill=color)
+        put(r, 1, name, bold=True, fill=color)
         put(r, 2, meaning)
         ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=ncol)
         r += 1

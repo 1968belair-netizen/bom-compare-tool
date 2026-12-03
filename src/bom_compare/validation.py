@@ -381,18 +381,10 @@ INACTIVE_SHEET = "Inactive in Macola"
 
 
 def read_sheet(path, name: str) -> pd.DataFrame | None:
-    from openpyxl import load_workbook
+    """A report sheet with internal column names (finds the header row under the title band)."""
+    from .sheets import read_report_sheet
 
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        if name not in wb.sheetnames:
-            return None
-        rows = list(wb[name].iter_rows(values_only=True))
-    finally:
-        wb.close()
-    if not rows:
-        return pd.DataFrame()
-    return pd.DataFrame(rows[1:], columns=[to_text(h) for h in rows[0]])
+    return read_report_sheet(path, name)
 
 
 def check_workbook_lines(path, macola, sap) -> CheckResult:

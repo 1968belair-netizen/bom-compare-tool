@@ -134,3 +134,13 @@ Options: (a) `Documents\BOM Comparison Output`; (b) an `output` folder next to t
 - are not compared in Layer 1 or Layer 2 and are left out of 'Discrepancies', with a note at the bottom of that sheet counting how many lines were moved and why;
 - appear as ONE High finding per phantom on 'Anomalies' and in the Summary's "Order issues" list (model and line count).
 The Summary's Headline shows "Real differences (high-severity parts)" and "Other-model phantom lines (order issue)" as separate counts. The no-drop checks (report and `validation.check_workbook_lines`) accept these lines as not compared only when whole phantom groups are tagged on 'All lines'. Built in `order_issues.py`.
+
+## jacob, 2026-12-03 (Excel report style)
+
+Readability first. The Windows form follows the RMA Tools style fully; the Excel export follows it lightly.
+- **Layout of every sheet:** row 1 is a title band with the sheet title in CAPITALS (the only place capitals are used) and the BITZER logo on the right; row 2 is a one-line description of what the sheet shows; the table header follows on row 3 (row 4 on 'Side by side', under its Macola / SAP / Result band). Panes are frozen under the header, the filter sits on the header row, and printing repeats the header on every page.
+- **Plain, full column headers** that say what the column is ("Qty per compressor – Macola", not "Qty/model M"); no abbreviations management wouldn't know. Headers and data are in normal case. The sheets people edit and feed back into the next run ('Unit map', 'Cross-reference', 'Overrides') keep their short headers so existing edits still read back. The code keeps short internal names; `sheets.py` maps them to labels and back, and every reader (`pipeline`, `overrides`, `validation`) reads both this layout and older reports.
+- **Status colours:** strong red `FF6F6F` (High), orange `FFB347` (Review), green `8FD18F` (Match), even though they aren't BITZER shades; grey for group rows and other-model lines. Colour is always paired with a written status ("High", "Review", "Match" or the status text) so the report works printed in black and white.
+- **Font:** Tahoma; at least 10 pt for data, 11 pt bold for headers on grey `D9D9D9`. Header text wraps instead of shrinking.
+- **Logo:** the same `src/bom_compare/ui/assets/bitzer_logo.png` the form uses (the build already ships it), placed with Pillow. If the file or Pillow is missing the report is written without it (no error).
+- **Validation status:** the Summary shows a red "Not validated: not for management" banner (green "Validated" with the sign-off once plan 9.4 is passed), and every printed page carries "Draft – not validated" or "Validated" in its header.

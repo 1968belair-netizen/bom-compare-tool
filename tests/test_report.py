@@ -4,6 +4,7 @@ from openpyxl import load_workbook
 
 import synthetic_boms as syn
 from bom_compare import report as rp
+from bom_compare import sheets
 from bom_compare.report import NoSilentDropsError, check_no_drops, run_comparison, write_workbook
 from bom_compare.units import UnitMap
 
@@ -103,6 +104,9 @@ def test_sap_part_inactive_in_macola_is_a_finding(run):
 
 # ---------------------------------------------------------------- workbook
 
+H = sheets.HEADER_ROW
+
+
 def test_workbook_sheets_and_layout(run, tmp_path):
     path = write_workbook(run, tmp_path / "out" / "report.xlsx")
     wb = load_workbook(path)
@@ -113,24 +117,86 @@ def test_workbook_sheets_and_layout(run, tmp_path):
         assert ws.sheet_properties.pageSetUpPr.fitToPage
         if ws.title not in ("Summary", "Run info"):
             assert ws.page_setup.orientation == "landscape"
-            assert ws.freeze_panes in ("A2", "B3")
+            assert ws.freeze_panes in (f"A{H + 1}", f"B{H + 2}")
     ws = wb["Parts compared"]
-    assert ws.auto_filter.ref.startswith("A1:")
-    assert ws.max_row == len(run.side_by_side) + 1
-    header = [c.value for c in ws[1]]
+    assert ws.auto_filter.ref.startswith(f"A{H}:")
+    assert ws.max_row == len(run.side_by_side) + H
+    header = [c.value for c in ws[H]]
     status_col = header.index("Status")
-    fills = {row[status_col].value: row[0].fill.fgColor.rgb for row in ws.iter_rows(min_row=2)}
-    assert fills["Match"].endswith("C6EFCE")
-    assert fills["Missing in SAP"].endswith("FFC7CE")
-    part_col = header.index("Part")
-    assert all(isinstance(r[part_col].value, str) for r in ws.iter_rows(min_row=2))
+    fills = {row[status_col].value: row[0].fill.fgColor.rgb for row in ws.iter_rows(min_row=H + 1)}
+    assert fills["Match"].endswith(rp.GREEN)
+    assert fills["Missing in SAP"].endswith(rp.RED)
+    assert fills["Converted match"].endswith(rp.ORANGE)
+    part_col = header.index("Part number (matching key)")
+    assert all(isinstance(r[part_col].value, str) for r in ws.iter_rows(min_row=H + 1))
+
+
+def test_title_band_description_and_plain_headers(run, tmp_path):
+    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
+    for ws in wb.worksheets:
+        assert ws["A1"].value == ws.title.upper()  # capitals for the sheet title only
+        assert ws["A1"].font.name == "Tahoma" and ws["A1"].font.b
+        assert ws["A2"].value and not ws["A2"].value.isupper()  # one-line description
+    ws = wb["Parts compared"]
+    labels = [c.value for c in ws[H]]
+    assert "Qty per compressor – Macola" in labels and "Part number – SAP" in labels
+    for c in ws[H]:
+        assert c.font.name == "Tahoma" and c.font.b and c.font.sz >= 11
+        assert c.alignment.wrap_text and c.fill.fgColor.rgb.endswith(rp.HEADER_FILL)
+        assert not c.value.isupper() or len(c.value) <= 4  # normal case (SAP is an abbreviation)
+    sizes = {c.font.sz for row in ws.iter_rows(min_row=H + 1) for c in row if c.value is not None}
+    names = {c.font.name for row in ws.iter_rows(min_row=H + 1) for c in row if c.value is not None}
+    assert min(sizes) >= 10 and names == {"Tahoma"}
+
+
+def test_logo_on_every_sheet(run, tmp_path):
+    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
+    assert all(len(ws._images) == 1 for ws in wb.worksheets)
+
+
+def test_report_reads_back_by_label(run, tmp_path):
+    """Every table sheet reads back with the internal column names it was written with."""
+    path = write_workbook(run, tmp_path / "r.xlsx")
+    written = {
+        "Side by side": run.tree, "Parts compared": run.side_by_side, "Discrepancies": run.discrepancies,
+        "Unmatched parts": run.unmatched, "Anomalies": run.anomalies, "Inactive in Macola": run.inactive,
+        "All lines": run.all_lines, "Cross-reference": run.crossref, "Overrides": run.overrides,
+        "Unit map": run.unit_map.to_frame(),
+    }
+    for name, frame in written.items():
+        back = sheets.read_report_sheet(path, name)
+        assert list(back.columns) == list(frame.columns), name
+        assert len(back) == len(frame), name
+
+
+def test_labels_unique_per_sheet():
+    own = {"Side by side": rp.SIDE_COLUMNS, "Parts compared": rp.LAYER1_COLUMNS, "Discrepancies": rp.LAYER1_COLUMNS,
+           "All lines": rp.ALL_LINES_COLUMNS, "Inactive in Macola": rp.INACTIVE_COLUMNS,
+           "Unmatched parts": rp.UNMATCHED_COLUMNS, "Anomalies": rp.ANOMALY_SHEET_COLUMNS,
+           "Group map": rp.GROUP_MAP_COLUMNS}
+    for sheet, cols in own.items():
+        labels = [sheets.label(sheet, c) for c in cols]
+        assert len(set(labels)) == len(labels), sheet
+        assert [sheets.internal(sheet, lab) for lab in labels] == list(cols), sheet
+
+
+def test_colour_always_has_a_text_status(run, tmp_path):
+    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
+    for name in ("Parts compared", "Discrepancies", "Side by side"):
+        ws = wb[name]
+        start = H + 2 if name == "Side by side" else H + 1
+        header = [c.value for c in ws[start - 1]]
+        st = header.index("Status")
+        for row in ws.iter_rows(min_row=start):
+            if row[0].fill.fgColor.rgb[-6:] in (rp.RED, rp.ORANGE, rp.GREEN):
+                assert row[st].value
 
 
 def test_summary_sheet(run, tmp_path):
     wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
     ws = wb["Summary"]
     text = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
-    assert any("NOT VALIDATED" in t and "not for management" in t for t in text)
+    assert any("Not validated" in t and "not for management" in t for t in text)
     assert "Missing in SAP" in text and "Top findings (high severity, first 20)" in text
     assert any(t.startswith("OK:") for t in text)  # line checks shown
     counts = {}
@@ -145,30 +211,31 @@ def test_validated_banner(macola, sap, tmp_path):
     r = run_comparison(macola, sap, validated_by="J. 2026-12-20")
     assert r.validated and "J. 2026-12-20" in r.validation
     ws = load_workbook(write_workbook(r, tmp_path / "r.xlsx"))["Summary"]
-    assert ws["A2"].value.startswith("Validated")
+    assert ws[f"A{H}"].value.startswith("Validated")
 
 
 def test_side_by_side_sheet_indent_and_headers(run, tmp_path):
     ws = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))["Side by side"]
-    assert ws["A1"].value == "MACOLA" and ws.cell(row=1, column=len(rp.SIDE_MACOLA) + 1).value == "SAP"
-    assert ws.freeze_panes == "B3"
-    assert ws.print_title_rows == "$1:$2"
+    assert ws[f"A{H}"].value == "Macola" and ws.cell(row=H, column=len(rp.SIDE_MACOLA) + 1).value == "SAP"
+    assert ws.freeze_panes == f"B{H + 2}"
+    assert ws.print_title_rows == f"${H}:${H + 1}"
     indents = {}
-    for row in ws.iter_rows(min_row=3):
+    for row in ws.iter_rows(min_row=H + 2):
         if row[0].value:
             indents.setdefault(row[0].value, row[1].alignment.indent)
     assert indents[1] == 0 and indents[2] == 2 and indents[3] == 4
-    numbers = [row[1].value for row in ws.iter_rows(min_row=3) if row[1].value]
+    numbers = [row[1].value for row in ws.iter_rows(min_row=H + 2) if row[1].value]
     assert all(isinstance(v, str) for v in numbers)
 
 
 def test_empty_sheets_are_valid(run, tmp_path):
-    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
-    assert [c.value for c in wb["Group map"][1]] == rp.GROUP_MAP_COLUMNS
-    assert "not built" in wb["Group map"]["A2"].value
-    assert [c.value for c in wb["Cross-reference"][1]] == rp.CROSSREF_COLUMNS
-    assert [c.value for c in wb["Overrides"][1]] == rp.OVERRIDE_COLUMNS
-    assert wb["Inactive in Macola"].max_row == len(run.inactive) + 1
+    path = write_workbook(run, tmp_path / "r.xlsx")
+    wb = load_workbook(path)
+    assert list(sheets.read_report_sheet(path, "Group map").columns) == rp.GROUP_MAP_COLUMNS
+    assert "did not run" in wb["Group map"]["A2"].value
+    assert [c.value for c in wb["Cross-reference"][H]] == rp.CROSSREF_COLUMNS
+    assert [c.value for c in wb["Overrides"][H]] == rp.OVERRIDE_COLUMNS
+    assert wb["Inactive in Macola"].max_row == len(run.inactive) + H
 
 
 def test_unmatched_sheet(run):
@@ -197,7 +264,7 @@ def test_high_severity_anomaly_sorted_first():
 
 def test_unit_map_sheet_read_back(run, tmp_path):
     path = write_workbook(run, tmp_path / "r.xlsx")
-    um = UnitMap.from_frame(pd.read_excel(path, sheet_name="Unit map", dtype=str))
+    um = UnitMap.from_frame(sheets.read_report_sheet(path, "Unit map", as_text=True))
     assert um.rows == UnitMap().rows
 
 

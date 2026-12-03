@@ -26,6 +26,7 @@ from .macola_loader import load_macola_frame
 from .report import (CROSSREF, OVERRIDES, UNIT_MAP, ComparisonRun, detect_other_model, run_comparison,
                      write_workbook)
 from .sap_loader import load_sap_file
+from .sheets import read_report_sheets
 from .units import DEFAULT_TOLERANCE, UnitMap
 from .validation import check_workbook_lines
 
@@ -144,10 +145,9 @@ def read_table(path: Path) -> pd.DataFrame:
 def read_previous_sheets(path: Path) -> dict:
     """The user-edited sheets of an earlier report, as text frames (missing sheets are skipped)."""
     try:
-        sheets = pd.read_excel(path, sheet_name=None, dtype=str, keep_default_na=False)
+        return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES), as_text=True)
     except Exception as e:  # noqa: BLE001 - shown to the user
         raise PipelineError(f"Can't read the previous report {path.name}: {e}") from e
-    return {name: frame for name, frame in sheets.items() if name in (UNIT_MAP, CROSSREF, OVERRIDES)}
 
 
 def parse_date(value) -> _dt.date:

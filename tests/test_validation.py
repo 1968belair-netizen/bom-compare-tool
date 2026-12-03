@@ -19,7 +19,7 @@ import known_cases as kc  # noqa: E402
 import regenerate_golden  # noqa: E402
 import synthetic_boms as syn  # noqa: E402
 from bom_compare import validation as v  # noqa: E402
-from bom_compare import validate  # noqa: E402
+from bom_compare import sheets, validate  # noqa: E402
 from bom_compare.report import write_workbook  # noqa: E402
 from bom_compare.sap_loader import load_sap_rawdata  # noqa: E402
 
@@ -260,13 +260,16 @@ def _tamper(path, sheet, fn):
     wb.save(path)
 
 
+H = sheets.HEADER_ROW  # header row of a table sheet; data starts on the next row
+
+
 def _col(ws, name):
-    return [c.value for c in ws[1]].index(name) + 1
+    return [c.value for c in ws[H]].index(sheets.label(ws.title, name)) + 1
 
 
 def test_workbook_check_catches_a_missing_line(tmp_path, macola, sap, run):
     path = write_workbook(run, tmp_path / "r.xlsx")
-    _tamper(path, "All lines", lambda ws: ws.delete_rows(5))
+    _tamper(path, "All lines", lambda ws: ws.delete_rows(H + 4))
     res = v.check_workbook_lines(path, macola, sap)
     assert not res.ok
     failed = [c for c, r, _ in res.checks if r == "FAIL"]
@@ -278,7 +281,7 @@ def test_workbook_check_catches_a_line_compared_twice(tmp_path, macola, sap, run
 
     def dup(ws):
         c = _col(ws, "SAP lines")
-        ws.cell(2, c).value = f"{ws.cell(3, c).value or ws.cell(ws.max_row, c).value}"
+        ws.cell(H + 1, c).value = f"{ws.cell(H + 2, c).value or ws.cell(ws.max_row, c).value}"
     _tamper(path, "Parts compared", dup)
     res = v.check_workbook_lines(path, macola, sap)
     assert "SAP: every active part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
@@ -286,10 +289,10 @@ def test_workbook_check_catches_a_line_compared_twice(tmp_path, macola, sap, run
 
 def test_workbook_check_catches_a_changed_number_and_qty(tmp_path, macola, sap, run):
     path = write_workbook(run, tmp_path / "r.xlsx")
-    _tamper(path, "All lines", lambda ws: setattr(ws.cell(2, _col(ws, "Number as given")), "value", "X"))
+    _tamper(path, "All lines", lambda ws: setattr(ws.cell(H + 1, _col(ws, "Number as given")), "value", "X"))
 
     def qty(ws):
-        for r in range(2, ws.max_row + 1):
+        for r in range(H + 1, ws.max_row + 1):
             if ws.cell(r, _col(ws, "Part")).value == "70000180":
                 ws.cell(r, _col(ws, "Macola qty")).value = 5
     _tamper(path, "Parts compared", qty)
