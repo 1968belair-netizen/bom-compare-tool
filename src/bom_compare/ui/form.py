@@ -26,7 +26,7 @@ from .appfiles import log
 POLL_MS = 150
 BANNER_COLORS = style.BANNER_COLORS
 TITLE = "BOM Comparison Tool"
-SUBTITLE = "Macola vs SAP bill of materials check  ·  read-only"
+SUBTITLE = "Macola vs SAP bill of materials check, read-only"
 PAD = {"padx": 6, "pady": 3}
 
 
@@ -53,16 +53,24 @@ class BomCompareForm(ttk.Frame):
 
         self.header = style.header_band(master, TITLE, SUBTITLE, __version__)
         self.header.grid(row=0, column=0, sticky="ew")
+        tk.Frame(master, bg=style.ACCENT_GREEN, height=3).grid(row=1, column=0, sticky="ew")
         self.banner_ok: bool | None = None
-        self.banner = tk.Label(master, anchor="w", justify="left", wraplength=720, padx=12, pady=6,
-                               font=style.font(10, bold=True), cursor="hand2")
-        self.banner.grid(row=1, column=0, sticky="ew")
+        holder = tk.Frame(master, bg=style.BODY_BG, padx=10, pady=8)
+        holder.grid(row=2, column=0, sticky="ew")
+        holder.columnconfigure(0, weight=1)
+        self.banner = tk.Label(holder, anchor="w", justify="left", wraplength=900, padx=8, pady=4,
+                               font=style.font(10), cursor="hand2", bd=1, relief="solid",
+                               highlightthickness=0)
+        self.banner.grid(row=0, column=0, sticky="ew")
         self.banner.bind("<Button-1>", lambda _e: self.check_connection())
         self._build()
         self._on_source_change()
-        self.grid(row=2, column=0, sticky="nsew")
+        self.grid(row=3, column=0, sticky="nsew")
+        self.statusbar = self._build_statusbar(master)
+        self.statusbar.grid(row=4, column=0, sticky="ew")
         master.columnconfigure(0, weight=1)
-        master.rowconfigure(2, weight=1)
+        master.rowconfigure(3, weight=1)
+        master.configure(bg=style.BODY_BG)
         self.set_banner(None, "Checking the Macola connection...")
         if check_on_start:
             self.after(100, self.check_connection)
@@ -92,48 +100,62 @@ class BomCompareForm(ttk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ layout
+    def _step(self, row, text, hint=None):
+        ttk.Label(self, text=text, style="Step.TLabel").grid(row=row, column=0, columnspan=3, sticky="w",
+                                                             pady=(10, 2))
+        if hint:
+            ttk.Label(self, text=hint, style="Hint.TLabel").grid(row=row + 1, column=0, columnspan=3, sticky="w")
+            return row + 2
+        return row + 1
+
     def _build(self) -> None:
         self.columnconfigure(1, weight=1)
-        row = 0
-
-        src = ttk.LabelFrame(self, text="1. Macola BOM (read-only)", padding=6)
-        src.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
-        src.columnconfigure(1, weight=1)
-        self.rb_live = ttk.Radiobutton(src, text="Live Macola: search model", value=controller.SOURCE_LIVE,
+        row = self._step(0, "STEP 1: Choose the Macola model (read-only)")
+        self.rb_live = ttk.Radiobutton(self, text="Live Macola: search model", value=controller.SOURCE_LIVE,
                                        variable=self.source, command=self._on_source_change)
-        self.rb_live.grid(row=0, column=0, sticky="w")
-        self.e_prefix = ttk.Entry(src, textvariable=self.prefix)
-        self.e_prefix.grid(row=0, column=1, sticky="ew", **PAD)
+        self.rb_live.grid(row=row, column=0, sticky="w", **PAD)
+        self.e_prefix = ttk.Entry(self, textvariable=self.prefix, width=30)
+        self.e_prefix.grid(row=row, column=1, sticky="w", **PAD)
         self.e_prefix.bind("<Return>", lambda _e: self.on_search())
-        self.b_search = ttk.Button(src, text="Search", command=self.on_search)
-        self.b_search.grid(row=0, column=2, **PAD)
-        lst = ttk.Frame(src)
-        lst.grid(row=1, column=1, columnspan=2, sticky="nsew", **PAD)
+        self.b_search = ttk.Button(self, text="Search", command=self.on_search)
+        self.b_search.grid(row=row, column=2, sticky="w", **PAD)
+        row += 1
+        lst = ttk.Frame(self)
+        lst.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
         lst.columnconfigure(0, weight=1)
-        self.lb_models = tk.Listbox(lst, height=6, exportselection=False)
-        self.lb_models.grid(row=0, column=0, sticky="nsew")
-        sb = ttk.Scrollbar(lst, orient="vertical", command=self.lb_models.yview)
+        self.tv_models = ttk.Treeview(lst, columns=("model", "description"), show="headings", height=6,
+                                      selectmode="browse")
+        self.tv_models.heading("model", text="Model", anchor="w")
+        self.tv_models.heading("description", text="Description", anchor="w")
+        self.tv_models.column("model", width=180, anchor="w")
+        self.tv_models.column("description", width=520, anchor="w")
+        self.tv_models.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(lst, orient="vertical", command=self.tv_models.yview)
         sb.grid(row=0, column=1, sticky="ns")
-        self.lb_models.configure(yscrollcommand=sb.set)
+        self.tv_models.configure(yscrollcommand=sb.set)
+        row += 1
         if not backend.LIVE_MACOLA_AVAILABLE:
-            ttk.Label(src, text="Live search is not in this build yet.", style="Hint.TLabel").grid(
-                row=2, column=1, sticky="w", **PAD)
-        self.rb_file = ttk.Radiobutton(src, text="Macola file (.csv / .xlsx)", value=controller.SOURCE_FILE,
-                                       variable=self.source, command=self._on_source_change)
-        self.rb_file.grid(row=3, column=0, sticky="w")
-        self.e_macola = ttk.Entry(src, textvariable=self.macola_file)
-        self.e_macola.grid(row=3, column=1, sticky="ew", **PAD)
-        self.b_macola = ttk.Button(src, text="Browse...", command=lambda: self._pick_file(
+            ttk.Label(self, text="Live search is not in this build yet.", style="Hint.TLabel").grid(
+                row=row, column=0, columnspan=3, sticky="w", **PAD)
+            row += 1
+        self.rb_file = ttk.Radiobutton(self, text="Or a saved Macola file (.csv / .xlsx)",
+                                       value=controller.SOURCE_FILE, variable=self.source,
+                                       command=self._on_source_change)
+        self.rb_file.grid(row=row, column=0, sticky="w", **PAD)
+        self.e_macola = ttk.Entry(self, textvariable=self.macola_file)
+        self.e_macola.grid(row=row, column=1, sticky="ew", **PAD)
+        self.b_macola = ttk.Button(self, text="Browse...", command=lambda: self._pick_file(
             self.macola_file, "Macola query result", [("Macola result", "*.csv *.xlsx *.xlsm")]))
-        self.b_macola.grid(row=3, column=2, **PAD)
+        self.b_macola.grid(row=row, column=2, sticky="w", **PAD)
         row += 1
 
-        self._labeled(row, "2. As-of date (YYYY-MM-DD)", self.as_of, browse=None, width=14)
-        row += 1
-        self._labeled(row, "3. SAP export (.xlsx)", self.sap_file, browse=lambda: self._pick_file(
+        row = self._step(row, "STEP 2: Choose the SAP export and options")
+        self._labeled(row, "SAP export (.xlsx)", self.sap_file, browse=lambda: self._pick_file(
             self.sap_file, "SAP export", [("Excel", "*.xlsx *.xlsm")]))
         row += 1
-        self._labeled(row, "4. Previous report (optional)", self.previous, browse=lambda: self._pick_file(
+        self._labeled(row, "As-of date (YYYY-MM-DD)", self.as_of, browse=None, width=14)
+        row += 1
+        self._labeled(row, "Previous report (optional)", self.previous, browse=lambda: self._pick_file(
             self.previous, "Previous report (cross-reference, overrides, unit map)", [("Excel", "*.xlsx *.xlsm")]))
         row += 1
         self._labeled(row, "SAP order qty (blank = from file)", self.order_qty, browse=None, width=8)
@@ -141,29 +163,34 @@ class BomCompareForm(ttk.Frame):
         self._labeled(row, "Output folder", self.out_folder, browse=self._pick_folder)
         row += 1
 
-        btns = ttk.Frame(self)
-        btns.grid(row=row, column=0, columnspan=3, sticky="ew", **PAD)
-        self.b_compare = ttk.Button(btns, text="Compare", style="Primary.TButton", command=self.on_compare)
-        self.b_compare.pack(side="left")
-        self.b_open = ttk.Button(btns, text="Open output folder", command=self.on_open_folder, state="disabled")
-        self.b_open.pack(side="left", padx=8)
-        self.progress = ttk.Progressbar(btns, mode="indeterminate", length=160)
-        self.progress.pack(side="right")
+        self.b_compare = ttk.Button(self, text="Compare  (read-only, nothing is changed)", style="Primary.TButton",
+                                    command=self.on_compare)
+        self.b_compare.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(10, 2))
         row += 1
 
-        ttk.Label(self, textvariable=self.status, wraplength=640, justify="left").grid(
-            row=row, column=0, columnspan=3, sticky="w", **PAD)
-        row += 1
-        self.details = tk.Text(self, height=8, wrap="word", state="disabled")
+        row = self._step(row, "STEP 3: Result", "The report is an Excel file. Start with its Summary sheet.")
+        self.details = tk.Text(self, height=5, wrap="word", state="disabled", bd=1, relief="solid",
+                               highlightthickness=0)
         self.details.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
         self.rowconfigure(row, weight=1)
+        row += 1
+        self.b_open = ttk.Button(self, text="Open output folder", command=self.on_open_folder, state="disabled")
+        self.b_open.grid(row=row, column=0, sticky="w", padx=6, pady=(4, 0))
+
+    def _build_statusbar(self, master):
+        bar = tk.Frame(master, bg=style.BODY_BG, padx=12, pady=6)
+        bar.columnconfigure(0, weight=1)
+        ttk.Label(bar, textvariable=self.status, style="Status.TLabel").grid(row=0, column=0, sticky="w")
+        self.progress = ttk.Progressbar(bar, mode="indeterminate", length=420)
+        self.progress.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        return bar
 
     def _labeled(self, row, text, var, browse, width=None):
         ttk.Label(self, text=text).grid(row=row, column=0, sticky="w", **PAD)
         e = ttk.Entry(self, textvariable=var, width=width or 60)
         e.grid(row=row, column=1, sticky="w" if width else "ew", **PAD)
         if browse:
-            ttk.Button(self, text="Browse...", command=browse).grid(row=row, column=2, **PAD)
+            ttk.Button(self, text="Browse...", command=browse).grid(row=row, column=2, sticky="w", **PAD)
         return e
 
     # ------------------------------------------------------------ helpers
@@ -181,7 +208,7 @@ class BomCompareForm(ttk.Frame):
         live = self.source.get() == controller.SOURCE_LIVE
         for w in (self.e_prefix, self.b_search):
             w.configure(state="normal" if live else "disabled")
-        self.lb_models.configure(state="normal" if live else "disabled")
+        self.tv_models.state(["!disabled"] if live else ["disabled"])
         for w in (self.e_macola, self.b_macola):
             w.configure(state="disabled" if live else "normal")
 
@@ -203,8 +230,18 @@ class BomCompareForm(ttk.Frame):
             self.progress.stop()
 
     def selected_model(self) -> str:
-        sel = self.lb_models.curselection()
-        return self._models[sel[0]][0] if sel and self._models else ""
+        sel = self.tv_models.selection()
+        return str(self.tv_models.item(sel[0], "values")[0]) if sel else ""
+
+    def set_models(self, models, select_first: bool = False) -> None:
+        self._models = list(models)
+        self.tv_models.delete(*self.tv_models.get_children())
+        for number, desc in self._models:
+            self.tv_models.insert("", "end", values=(number, desc))
+        if select_first and self._models:
+            first = self.tv_models.get_children()[0]
+            self.tv_models.selection_set(first)
+            self.tv_models.focus(first)
 
     def values(self) -> controller.FormValues:
         return controller.FormValues(
@@ -270,11 +307,8 @@ class BomCompareForm(ttk.Frame):
             self._set_details(tb)
             return
         if job == "search":
-            self._models = list(msg.payload)
+            self.set_models(msg.payload)
             log.info("Search '%s': %d model(s)", self.prefix.get().strip(), len(self._models))
-            self.lb_models.delete(0, "end")
-            for number, desc in self._models:
-                self.lb_models.insert("end", f"{number}   {desc}")
             self._busy(False, f"{len(self._models)} model(s) found. Pick one, then Compare."
                        if self._models else "No models found for that prefix.")
         else:

@@ -24,6 +24,7 @@ SHOTS = {
 
 FAKE_USER = "DOMAIN\\your.name"
 FAKE_DOCS = "C:\\Users\\your.name\\Documents"
+GREEN = f"Database: MACOLA_DB     Connected as: {FAKE_USER} on PC-NAME     Access: read-only"
 
 
 def window_image(root):
@@ -108,6 +109,7 @@ def make(out: Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     root = tk.Tk()
     root.title("BOMCompare: Macola vs SAP (read-only)")
+    root.minsize(900, 0)
     root.attributes("-topmost", True)
     form = BomCompareForm(root, check_on_start=False)
     form.out_folder.set(f"{FAKE_DOCS}\\BOM Comparison Output")
@@ -117,22 +119,18 @@ def make(out: Path) -> list[Path]:
     root.geometry("+40+40")
     files = []
     try:
-        form.set_banner(True, f"Connected to Macola (database MACOLA_DB, read-only) as {FAKE_USER}")
+        form.set_banner(True, GREEN)
         _grab(root, out / "01_start_connected.png")
 
         form.set_banner(False, "Macola not connected: config.local.ini not found. Copy config.example.ini "
                                "to config.local.ini and fill in the Macola server and database.")
         _grab(root, out / "02_not_connected.png")
 
-        form.set_banner(True, f"Connected to Macola (database MACOLA_DB, read-only) as {FAKE_USER}")
+        form.set_banner(True, GREEN)
         form.prefix.set("TST")
-        form._models = [("TST-100-SYN", "TEST COMPRESSOR 100 (SYNTHETIC)"),
-                        ("TST-200-SYN", "TEST COMPRESSOR 200 (SYNTHETIC)"),
-                        ("TST-300-SYN", "TEST COMPRESSOR 300 (SYNTHETIC)")]
-        form.lb_models.delete(0, "end")
-        for n, d in form._models:
-            form.lb_models.insert("end", f"{n}   {d}")
-        form.lb_models.selection_set(0)
+        form.set_models([("TST-100-SYN", "TEST COMPRESSOR 100 (SYNTHETIC)"),
+                         ("TST-200-SYN", "TEST COMPRESSOR 200 (SYNTHETIC)"),
+                         ("TST-300-SYN", "TEST COMPRESSOR 300 (SYNTHETIC)")], select_first=True)
         form.sap_file.set(f"{FAKE_DOCS}\\SAP exports\\TST-100-SYN_BoM_900000100_9999_20261203.xlsx")
         form.status.set("3 model(s) found. Pick one, then Compare.")
         _grab(root, out / "03_search_and_files.png")

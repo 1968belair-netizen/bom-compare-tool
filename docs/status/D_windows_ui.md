@@ -19,6 +19,15 @@ PR #4 (form, one-folder build) is merged. Branch `claude/project-thread-u7tkk7` 
 bold sections and Compare button, strong green/red banner, exe/window icon from the logo (`build.make_icon`).
 Open: exact RMA Tools style details (questions D6).
 
-## Next (laptop)
-1. `python packaging\build_release.py`, unzip to Documents, run; report whether SentinelOne or SmartScreen blocked anything.
-2. Compare README_BOMCompare.txt with README_RMA_Tools.txt; adjust wording if jacob wants it closer.
+## Release (v0.9.0 onwards)
+- Releases are built ONLY in GitHub Actions (`build.yml`). A `v*` tag on main publishes a GitHub Release
+  with `BOMCompare_<version>.zip` (no config) marked Latest. `packaging/build_release.py` was removed.
+- Exe has version info (CompanyName BITZER US, ProductName BOM Comparison Tool, FileVersion).
+- Form matches the RMA Tools screenshots: header band (logo, TITLE // SUBTITLE, version), green line,
+  light green status banner, STEP headings, dark green action button, dark grey table headers, status line
+  with progress bar at the bottom. clam theme; Tahoma, Arial fallback; no ctypes in src/.
+- Plan B (portable embeddable Python) is deferred. Work in progress saved at
+  `/mnt/project-files/plan_b/portable_and_version_info.patch`.
+
+## Next
+1. jacob downloads v0.9.0 from Releases and double-clicks it. No thread runs the exe on the laptop.

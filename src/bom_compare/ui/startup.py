@@ -54,7 +54,11 @@ def check_macola() -> Banner:
             conn.close()
         except Exception:  # noqa: BLE001
             pass
-    return Banner(True, f"Connected to Macola (database {where}, read-only) as {login}")
+    import os
+
+    pc = os.environ.get("COMPUTERNAME", "")
+    on_pc = f" on {pc}" if pc else ""
+    return Banner(True, f"Database: {where}     Connected as: {login}{on_pc}     Access: read-only")
 
 
 def check_and_log() -> Banner:
