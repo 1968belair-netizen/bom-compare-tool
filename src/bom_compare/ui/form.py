@@ -27,7 +27,7 @@ POLL_MS = 150
 BANNER_COLORS = style.BANNER_COLORS
 TITLE = "BOM Comparison Tool"
 SUBTITLE = "Macola vs SAP bill of materials check, read-only"
-PAD = {"padx": 6, "pady": 3}
+PAD = {"padx": 6, "pady": 2}
 
 
 class BomCompareForm(ttk.Frame):
@@ -102,7 +102,7 @@ class BomCompareForm(ttk.Frame):
     # ------------------------------------------------------------ layout
     def _step(self, row, text, hint=None):
         ttk.Label(self, text=text, style="Step.TLabel").grid(row=row, column=0, columnspan=3, sticky="w",
-                                                             pady=(10, 2))
+                                                             pady=(6, 1))
         if hint:
             ttk.Label(self, text=hint, style="Hint.TLabel").grid(row=row + 1, column=0, columnspan=3, sticky="w")
             return row + 2
@@ -123,7 +123,7 @@ class BomCompareForm(ttk.Frame):
         lst = ttk.Frame(self)
         lst.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
         lst.columnconfigure(0, weight=1)
-        self.tv_models = ttk.Treeview(lst, columns=("model", "description"), show="headings", height=6,
+        self.tv_models = ttk.Treeview(lst, columns=("model", "description"), show="headings", height=4,
                                       selectmode="browse")
         self.tv_models.heading("model", text="Model", anchor="w")
         self.tv_models.heading("description", text="Description", anchor="w")
@@ -165,11 +165,11 @@ class BomCompareForm(ttk.Frame):
 
         self.b_compare = ttk.Button(self, text="Compare  (read-only, nothing is changed)", style="Primary.TButton",
                                     command=self.on_compare)
-        self.b_compare.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(10, 2))
+        self.b_compare.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 2))
         row += 1
 
-        row = self._step(row, "STEP 3: Result", "The report is an Excel file. Start with its Summary sheet.")
-        self.details = tk.Text(self, height=5, wrap="word", state="disabled", bd=1, relief="solid",
+        row = self._step(row, "STEP 3: Result  (an Excel report; start with its Summary sheet)")
+        self.details = tk.Text(self, height=3, wrap="word", state="disabled", bd=1, relief="solid",
                                highlightthickness=0)
         self.details.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
         self.rowconfigure(row, weight=1)
