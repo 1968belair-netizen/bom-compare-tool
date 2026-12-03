@@ -11,7 +11,7 @@ Branch `claude/project-thread-u7tkk7`. Owns `src/bom_compare/ui/`, `packaging/`,
 - `ui/backend.py`: imports `pipeline.RunOptions/run` (C) and `macola_sql.search_models` (A) if present;
   otherwise a stub pipeline on current main and a "not in this build yet" message for live search.
 - `--self-test` (`ui/selftest.py`): synthetic run through the same worker path, writes `self_test.log`.
-- `packaging/build.py`: PyInstaller in-process, `--onedir --windowed --noupx`, bundles `synthetic_boms`.
+- `packaging/build.py`: PyInstaller in-process, `--onedir --windowed --noupx`, bundles `synthetic_boms`, `sql/` (when on main) and pyodbc for Package A.
 - `.github/workflows/build.yml`: build on windows-latest, run exe `--self-test`, upload zip artifact.
 - No-subprocess test (AST scan of `src/` and `packaging/`).
 

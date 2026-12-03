@@ -13,7 +13,7 @@ Each entry: question, options, **recommended option**, and the option the thread
 **D1. Where does the packaged app look for `config.local.ini`?**
 Options: (a) next to `BOMCompare.exe`; (b) `%APPDATA%\BOMCompare\`; (c) the repository folder.
 **Recommended: (a)**, one folder holds everything and an update only means keeping that one file.
-Went with (a) in `docs/INSTALL.md`. Package A's `macola_sql` reads the config; when frozen
+Went with (a) in `docs/INSTALL.md`. Package A (PR #7) already reads it there; when frozen
 (`sys.frozen`) it should look in `Path(sys.executable).parent` first. Wired in when C/A merge.
 
 **D2. Window only, or a console window too?**

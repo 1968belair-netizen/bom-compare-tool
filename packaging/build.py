@@ -10,6 +10,7 @@ same reason. PyInstaller runs in this Python process; no subprocess is used.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ APP_NAME = "BOMCompare"
 
 
 def pyinstaller_args() -> list[str]:
-    return [
+    args = [
         str(ROOT / "packaging" / "launcher.py"),
         "--name", APP_NAME,
         "--onedir",
@@ -34,7 +35,12 @@ def pyinstaller_args() -> list[str]:
         "--collect-submodules", "bom_compare",
         "--hidden-import", "synthetic_boms",  # synthetic data for --self-test only
         "--exclude-module", "pytest",
+        "--hidden-import", "pyodbc",  # macola_sql imports it lazily inside connect()
     ]
+    sql_dir = ROOT / "sql"
+    if sql_dir.is_dir():  # macola_sql reads its queries from _MEIPASS/sql when frozen
+        args += ["--add-data", f"{sql_dir}{os.pathsep}sql"]
+    return args
 
 
 def main() -> int:

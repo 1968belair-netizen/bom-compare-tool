@@ -6,6 +6,7 @@ everything else runs anywhere.
 
 import datetime as dt
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -206,7 +207,9 @@ def _load_build():
 def test_packaging_is_one_folder():
     args = _load_build().pyinstaller_args()
     assert "--onedir" in args and "--onefile" not in args and "--noupx" in args
-    assert "synthetic_boms" in args
+    assert "synthetic_boms" in args and "pyodbc" in args
+    if (ROOT / "sql").is_dir():
+        assert any(a.endswith(f"{os.pathsep}sql") for a in args), "sql/ must be bundled for macola_sql"
 
 
 def test_build_workflow_smoke_tests_the_exe():
