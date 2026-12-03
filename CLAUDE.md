@@ -12,3 +12,8 @@
     `gh api repos/{owner}/{repo}/actions/jobs/{job_id}/logs`), fix, push, add the label
     again if it was removed, and keep polling.
 - If it's still not merged 5 minutes after going green, say "STUCK: PR #n green, not merged" in your report.
+
+## Laptop safety
+- No thread ever launches, self-tests or rebuilds an .exe on the laptop. Only jacob double-clicks built apps. Threads run the tool from source (`python -m bom_compare`) on the laptop.
+- No ctypes or unusual Windows API calls in the app (fonts: use installed fonts only; fall back to Arial).
+- Releases are deliberate and versioned. Don't produce new release builds unless jacob asks.
