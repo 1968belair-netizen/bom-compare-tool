@@ -25,6 +25,7 @@ from .compare import (
     QTY_DIFFERS,
     UNIT_MISMATCH,
     compare_layer1,
+    layer1_leaf_ids,
 )
 from .macola_loader import MacolaBom
 from .sap_loader import SapBom
@@ -120,7 +121,7 @@ def check_no_drops(macola: MacolaBom, sap: SapBom, all_lines: pd.DataFrame, side
         expected = list(range(1, bom.raw_row_count + 1))
         if sorted(listed) != expected:
             raise NoSilentDropsError(f"{name}: {len(listed)} lines in output, {bom.raw_row_count} in input")
-        leaf_ids = set(bom.lines.loc[~bom.lines["has_children"], "line_id"].astype(int))
+        leaf_ids = layer1_leaf_ids(bom.lines)
         in_layer1 = [int(x) for cell in side[col] if cell for x in str(cell).split(", ")]
         if sorted(in_layer1) != sorted(leaf_ids):
             raise NoSilentDropsError(f"{name}: leaf lines in Layer 1 don't match the input leaves")

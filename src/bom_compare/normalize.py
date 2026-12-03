@@ -6,7 +6,11 @@ Rules (plan section 4):
 - SAP pads purely numeric material numbers with leading zeros
   (000000000100036126). Those zeros are stripped for SAP only, and only when
   the whole value is digits. Macola numbers such as 099002102X are kept as-is.
-- Macola dashes (308072-35) are stripped when the Macola loader asks for it.
+- Macola dashes (308072-35) are stripped for MATCHING only (plan 9.6.1).
+  `match_key()` is the one rule both loaders use: upper-case, trim, drop
+  dashes, and drop leading zeros when what is left is all digits (SAP shows
+  numeric materials without their zeros, so 099002102 in Macola is 99002102
+  in SAP). The original number from each system is always kept for display.
 - Units are trimmed and upper-cased. Equivalence/conversion is NOT done here;
   that is the Unit map's job (units.py).
 """
@@ -56,6 +60,20 @@ def normalize_part(value, strip_leading_zeros: bool = False, strip_dashes: bool 
     if strip_leading_zeros and text.isdigit():
         text = text.lstrip("0") or "0"
     return text
+
+
+def match_key(value) -> str:
+    """The number both systems are matched on (plan 9.6.1). Never shown alone.
+
+    308072-35 -> 30807235; 000000000100036126 -> 100036126;
+    099002102X -> 099002102X (letters: zeros kept); 0700-12 -> 70012.
+    """
+    return normalize_part(value, strip_leading_zeros=True, strip_dashes=True)
+
+
+def original_number(value) -> str:
+    """The number as the system gave it, trimmed, as text (for display)."""
+    return to_text(value)
 
 
 def normalize_unit(value) -> str:

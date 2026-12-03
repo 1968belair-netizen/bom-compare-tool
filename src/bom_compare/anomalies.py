@@ -9,6 +9,8 @@ import re
 
 import pandas as pd
 
+from .model import SIGNALS_DISAGREE
+
 ANOMALY_COLUMNS = ["Source", "Type", "Part", "Description", "Line", "Detail"]
 
 
@@ -19,6 +21,7 @@ def find_anomalies(lines: pd.DataFrame) -> list[dict]:
     out += inactive(lines)
     out += replaced_by(lines)
     out += duplicate_lines(lines)
+    out += phantom_signals_disagree(lines)
     out += repeated_group_types(lines)
     out += mixed_units(lines)
     return out
@@ -46,8 +49,14 @@ def zero_qty(lines: pd.DataFrame) -> list[dict]:
 
 
 def inactive(lines: pd.DataFrame) -> list[dict]:
-    rows = lines[lines["is_inactive"]]
-    return [_a(r, "Obsolete / inactive line (kept)", f"path {r['path']}") for _, r in rows.iterrows()]
+    """One entry per line that is inactive for its own reason.
+
+    Lines that are only inactive because their parent is are not repeated
+    here; they are on the line table / "Inactive in Macola" sheet with that reason.
+    """
+    rows = lines[lines["is_inactive"] & ~lines["inactive_reason"].str.startswith("under inactive parent")]
+    return [_a(r, "Obsolete / inactive line (kept)", f"{r['inactive_reason'] or 'inactive'}; path {r['path']}")
+            for _, r in rows.iterrows()]
 
 
 def replaced_by(lines: pd.DataFrame) -> list[dict]:
@@ -55,18 +64,37 @@ def replaced_by(lines: pd.DataFrame) -> list[dict]:
     return [_a(r, "'REPLACED BY' item", r["description"]) for _, r in rows.iterrows()]
 
 
+OVERLAPPING_DATES = "Same component active twice (overlapping dates)"
+DUPLICATE_LINE = "Duplicate line in one group"
+
+
 def duplicate_lines(lines: pd.DataFrame) -> list[dict]:
+    """The same part on more than one ACTIVE line under one parent (plan 9.6.4).
+
+    Uses active_same_component. With Macola start dates this is the
+    overlapping-effective-dates anomaly; without dates (SAP) a plain duplicate.
+    One entry per parent and part.
+    """
     out = []
-    key = lines["parent_line_id"].map(lambda v: -1 if v is None else int(v))
-    grouped = lines.assign(_p=key).groupby(["source", "_p", "part"])
-    for (_, _, part), g in grouped:
-        if len(g) > 1:
-            first = g.iloc[0]
-            parent = " > ".join(first["path"].split(" > ")[:-1]) or "(top level)"
-            out.append(
-                _a(first, "Duplicate line in one group", f"{part} appears {len(g)} times under {parent}")
-            )
+    dup = lines[lines["active_same_component"].fillna(0).astype(int) > 1]
+    key = dup["parent_line_id"].map(lambda v: -1 if v is None or pd.isna(v) else int(v))
+    for (_, _, part), g in dup.assign(_p=key).groupby(["source", "_p", "part"], sort=False):
+        first = g.iloc[0]
+        parent = " > ".join(first["path"].split(" > ")[:-1]) or "(top level)"
+        detail = f"{part} active on {len(g)} lines under {parent}"
+        starts = [d for d in g["start_date"] if d is not None and not pd.isna(d)]
+        if starts:
+            detail += "; start dates " + ", ".join(f"{d:%Y-%m-%d}" for d in g["start_date"]
+                                                    if d is not None and not pd.isna(d))
+        out.append(_a(first, OVERLAPPING_DATES if starts else DUPLICATE_LINE, detail))
     return out
+
+
+def phantom_signals_disagree(lines: pd.DataFrame) -> list[dict]:
+    """Macola rule (M + N + components) and 'GRP' in the description disagree (plan 9.6.2)."""
+    rows = lines[lines["phantom_signals"].isin(SIGNALS_DISAGREE)]
+    return [_a(r, "Phantom signals disagree", f"{r['phantom_signals']}: {r['phantom_evidence']}")
+            for _, r in rows.iterrows()]
 
 
 def repeated_group_types(lines: pd.DataFrame) -> list[dict]:
