@@ -20,18 +20,21 @@ from tkinter import filedialog, ttk
 
 from bom_compare import __version__
 
-from . import backend, controller
+from . import backend, controller, style
 from .appfiles import log
 
 POLL_MS = 150
-BANNER_COLORS = {True: ("#1E7B34", "white"), False: ("#B3261E", "white"), None: ("#6B6B6B", "white")}
+BANNER_COLORS = style.BANNER_COLORS
+TITLE = "BOM Comparison Tool"
+SUBTITLE = "Macola vs SAP bill of materials check  ·  read-only"
 PAD = {"padx": 6, "pady": 3}
 
 
 class BomCompareForm(ttk.Frame):
     def __init__(self, master: tk.Tk, check_on_start: bool = True):
-        super().__init__(master, padding=10)
+        super().__init__(master, padding=(12, 8, 12, 10))
         self.master = master
+        style.apply(master)
         self.worker = controller.Worker()
         self._job = None            # "search" | "compare"
         self._last_output: Path | None = None
@@ -48,16 +51,18 @@ class BomCompareForm(ttk.Frame):
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
+        self.header = style.header_band(master, TITLE, SUBTITLE, __version__)
+        self.header.grid(row=0, column=0, sticky="ew")
         self.banner_ok: bool | None = None
-        self.banner = tk.Label(master, anchor="w", justify="left", wraplength=720, padx=10, pady=6,
-                               font=("Segoe UI", 10, "bold"))
-        self.banner.grid(row=0, column=0, sticky="ew")
+        self.banner = tk.Label(master, anchor="w", justify="left", wraplength=720, padx=12, pady=6,
+                               font=style.font(10, bold=True), cursor="hand2")
+        self.banner.grid(row=1, column=0, sticky="ew")
         self.banner.bind("<Button-1>", lambda _e: self.check_connection())
         self._build()
         self._on_source_change()
-        self.grid(row=1, column=0, sticky="nsew")
+        self.grid(row=2, column=0, sticky="nsew")
         master.columnconfigure(0, weight=1)
-        master.rowconfigure(1, weight=1)
+        master.rowconfigure(2, weight=1)
         self.set_banner(None, "Checking the Macola connection...")
         if check_on_start:
             self.after(100, self.check_connection)
@@ -111,7 +116,7 @@ class BomCompareForm(ttk.Frame):
         sb.grid(row=0, column=1, sticky="ns")
         self.lb_models.configure(yscrollcommand=sb.set)
         if not backend.LIVE_MACOLA_AVAILABLE:
-            ttk.Label(src, text="Live search is not in this build yet.", foreground="gray").grid(
+            ttk.Label(src, text="Live search is not in this build yet.", style="Hint.TLabel").grid(
                 row=2, column=1, sticky="w", **PAD)
         self.rb_file = ttk.Radiobutton(src, text="Macola file (.csv / .xlsx)", value=controller.SOURCE_FILE,
                                        variable=self.source, command=self._on_source_change)
@@ -138,7 +143,7 @@ class BomCompareForm(ttk.Frame):
 
         btns = ttk.Frame(self)
         btns.grid(row=row, column=0, columnspan=3, sticky="ew", **PAD)
-        self.b_compare = ttk.Button(btns, text="Compare", command=self.on_compare)
+        self.b_compare = ttk.Button(btns, text="Compare", style="Primary.TButton", command=self.on_compare)
         self.b_compare.pack(side="left")
         self.b_open = ttk.Button(btns, text="Open output folder", command=self.on_open_folder, state="disabled")
         self.b_open.pack(side="left", padx=8)
@@ -287,7 +292,8 @@ def launch() -> None:
 
     root = tk.Tk()
     root.title(f"BOMCompare {__version__}: Macola vs SAP (read-only)")
-    root.minsize(760, 600)
+    root.minsize(760, 640)
+    style.set_window_icon(root)
 
     def show(message):
         messagebox.showerror("BOMCompare", message, parent=root)
