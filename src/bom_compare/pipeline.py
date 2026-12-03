@@ -25,6 +25,7 @@ from .macola_loader import load_macola_frame
 from .report import CROSSREF, OVERRIDES, UNIT_MAP, ComparisonRun, run_comparison, write_workbook
 from .sap_loader import load_sap_file
 from .units import DEFAULT_TOLERANCE, UnitMap
+from .validation import check_workbook_lines
 
 DEFAULT_OUTPUT_DIR = Path("output")
 
@@ -113,6 +114,12 @@ def run_full(opts: RunOptions) -> RunResult:
         path = write_workbook(result, out)
     except PermissionError as e:
         raise PipelineError(f"Can't write {out}. Is it open in Excel? Close it and try again.") from e
+    say("Checking that every line is in the report ...")
+    check = check_workbook_lines(path, macola, sap)  # plan 9.4.4, read back independently of report.py
+    if not check.ok:
+        failed = "; ".join(f"{c}: {d}" for c, r, d in check.checks if r == "FAIL")
+        raise PipelineError(f"Line check failed, the report is not complete (plan 9.4.4): {failed}. "
+                            f"Do not use {path.name}.")
     say("Done.")
     return RunResult(path=path, run=result)
 

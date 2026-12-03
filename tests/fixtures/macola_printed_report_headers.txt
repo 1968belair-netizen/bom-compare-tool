@@ -1,0 +1,22 @@
+# Macola printed indented BOM report saved to Excel: Sheet1 row 1 headers by column
+# (sanitized, no part data; from the work laptop 2026-12-03). 12 columns.
+# The header row is shifted against the data: read columns BY POSITION.
+A	Loc.
+B	Engineering
+C	Rev No.
+D	
+E	CTL
+F	B/F
+G	Qty Allocated
+H	Qty On Order
+I	
+J	
+K	
+L	Engineering
+# Data columns: A level (leading spaces) | B item, dash-less (numeric ones become numbers) |
+# C description 1 (may start with a space) | D extended qty per top model | E unit (BOM line unit) |
+# F always 0 | G 'A' on level 2+, blank on level 1 | H stocked_fg Y/N | I bulk_issue_fg Y/N |
+# J 8-char display item (first 6 + last 2) | K blank | L item again
+# Row 2 blank. Row 3 model line (B model, C description, E 'LLC', F 0, L model without dashes).
+# Row 4 'Item Revision' in E. Row 5 blank. Data from row 6.
+# Last 2 rows footer: 'Report File: ... Blow Through Phantom Items?: 0' and ' : <company> ... 1 of 1'.
