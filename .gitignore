@@ -233,3 +233,5 @@ config.local.*
 # Synthetic test fixtures are allowed (they hold fake data only)
 !tests/fixtures/
 !tests/fixtures/**
+__pycache__/
+*.py[codz]
