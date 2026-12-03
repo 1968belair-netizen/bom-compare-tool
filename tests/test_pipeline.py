@@ -50,9 +50,9 @@ def test_previous_report_round_trip(files, tmp_path):
     first = run(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "1.xlsx"))
     sheets = pd.read_excel(first, sheet_name=None, dtype=str, keep_default_na=False)
     sheets["Cross-reference"] = pd.DataFrame(
-        [["70000106", "70000107", "jacob", "2026-12-03", "same M8x16 screw"]],
+        [["70000106", "70000107", "Y", "jacob", "same M8x16 screw"]],
         columns=sheets["Cross-reference"].columns)
-    sheets["Overrides"] = pd.DataFrame([["Macola", "70000120", "Y", "jacob", "2026-12-03", ""]],
+    sheets["Overrides"] = pd.DataFrame([["Macola", "70000120", "Yes", "jacob"]],
                                        columns=sheets["Overrides"].columns)
     um = sheets["Unit map"]
     sheets["Unit map"] = pd.concat([um, pd.DataFrame([["FT", "M", "0.3048", "convert", "added"]],

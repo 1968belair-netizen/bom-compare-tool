@@ -89,23 +89,22 @@ def run_full(opts: RunOptions) -> RunResult:
 
     unit_map = UnitMap(tolerance=opts.tolerance)
     previous_sheets: dict = {}
-    previous_obj = None
     if opts.previous_report:
         prev = _existing(opts.previous_report, "previous report")
         say("Reading the previous report ...")
         previous_sheets = read_previous_sheets(prev)
         if UNIT_MAP in previous_sheets:
             unit_map = UnitMap.from_frame(previous_sheets[UNIT_MAP], tolerance=opts.tolerance)
-        previous_obj = _layer2_read_previous(prev)
         extra_info.append(("Previous report", prev.name))
 
     say("Comparing ...")
-    part_matches, group_map, layer2_notes = _layer2(macola, sap, previous_obj, unit_map)
-    extra_info += layer2_notes
+    l2 = _layer2(macola, sap, Path(opts.previous_report) if opts.previous_report else None, unit_map)
+    extra_info += l2.notes
     result = run_comparison(
-        macola, sap, unit_map, as_of=as_of, part_matches=part_matches, group_map=group_map,
+        macola, sap, unit_map, as_of=as_of, part_matches=l2.part_matches, group_map=l2.group_map,
         previous_sheets=previous_sheets, extra_info=extra_info, validated_by=opts.validated_by,
-        layer2_built=group_map is not None,
+        layer2_built=l2.group_map is not None, extra_anomalies=l2.anomalies, unit_changes=l2.unit_changes,
+        crossref=l2.crossref, overrides=l2.overrides,
     )
 
     out = output_path(opts.out, model, sap.header)
@@ -209,29 +208,51 @@ def search_models(prefix: str) -> list:
 
 # ---------------------------------------------------------------- Layer 2 (Package B), optional
 
-def _layer2_read_previous(path: Path):
-    ov = _optional("overrides")
-    if ov is None or not hasattr(ov, "read_previous"):
-        return None
-    return ov.read_previous(path)
+@dataclass
+class Layer2Out:
+    part_matches: pd.DataFrame | None = None
+    group_map: pd.DataFrame | None = None
+    anomalies: list | None = None
+    unit_changes: dict | None = None
+    crossref: pd.DataFrame | None = None
+    overrides: pd.DataFrame | None = None
+    notes: list | None = None
 
 
-def _layer2(macola, sap, previous, unit_map):
-    """Part matching and group matching when Layer 2 is built in; (None, None, notes) otherwise."""
-    matching, groups = _optional("matching"), _optional("groups")
+def _has_rows(obj, attr: str) -> bool:
+    frame = getattr(obj, attr, None)
+    return frame is not None and not frame.empty
+
+
+def _layer2(macola, sap, previous_report, unit_map) -> Layer2Out:
+    """Layer 2 when built in (overrides -> part matching -> group map -> anomalies); empty otherwise."""
+    ov_mod, matching, groups = _optional("overrides"), _optional("matching"), _optional("groups")
+    out = Layer2Out(notes=[])
+    ov = None
+    if ov_mod is not None:
+        ov = ov_mod.read_previous(previous_report) if previous_report else ov_mod.Overrides()
+        for problem in getattr(ov, "problems", []) if previous_report else []:
+            out.notes.append(("WARNING", f"Previous report: {problem}"))
+        if hasattr(ov_mod, "apply_phantom_overrides"):
+            macola.lines = ov_mod.apply_phantom_overrides(macola.lines, ov)
+            sap.lines = ov_mod.apply_phantom_overrides(sap.lines, ov)
+        out.overrides = ov.phantom
     if matching is None or groups is None:
-        return None, None, []
-    kw = dict(macola_lines=macola.lines, sap_lines=sap.lines, overrides=previous, previous=previous,
-              unit_map=unit_map, macola=macola, sap=sap)
-    part_matches = _call_named(matching.match_parts, kw, (macola.lines, sap.lines))
-    group_map = _call_named(groups.match_groups, dict(kw, part_matches=part_matches),
-                            (macola.lines, sap.lines, part_matches))
-    return part_matches, group_map, [("Layer 2", "Group matching and part matching ran.")]
-
-
-def _call_named(func, available: dict, positional: tuple):
-    params = list(inspect.signature(func).parameters.values())
-    if all(p.name in available or p.default is not p.empty for p in params
-           if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)):
-        return func(**{p.name: available[p.name] for p in params if p.name in available})
-    return func(*positional)
+        return out
+    if hasattr(matching, "run_layer2"):
+        res = matching.run_layer2(macola.lines, sap.lines, crossref=ov if _has_rows(ov, "crossref") else None,
+                                  unit_map=unit_map)
+        out.part_matches, out.group_map = res.parts, res.groups
+    else:
+        out.part_matches = matching.match_parts(macola.lines, sap.lines)
+        out.group_map = groups.match_groups(macola.lines, sap.lines, out.part_matches)
+    if hasattr(groups, "group_anomalies"):
+        out.anomalies = groups.group_anomalies(macola.lines, sap.lines, unit_map)
+    if hasattr(groups, "unit_change_lines"):
+        out.unit_changes = {(lines["source"].iloc[0], int(lid)): detail
+                            for lines in (macola.lines, sap.lines) if not lines.empty
+                            for lid, detail in groups.unit_change_lines(lines, unit_map).items()}
+    if ov_mod is not None and hasattr(ov_mod, "crossref_for_report"):
+        out.crossref = ov_mod.crossref_for_report(ov, out.part_matches)
+    out.notes.append(("Layer 2", "Group matching and part matching ran."))
+    return out

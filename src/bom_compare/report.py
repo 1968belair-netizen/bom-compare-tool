@@ -47,6 +47,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
+from .normalize import normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
 # ---------------------------------------------------------------- sheet names
@@ -119,8 +120,8 @@ UNMATCHED_COLUMNS = [
 ]
 
 # Default editable sheets. Layer 2 (overrides.py) may define its own; those win.
-CROSSREF_COLUMNS = ["Macola part", "SAP part", "Confirmed by", "Date", "Note"]
-OVERRIDE_COLUMNS = ["System", "Part", "Phantom (Y/N)", "Confirmed by", "Date", "Note"]
+CROSSREF_COLUMNS = ["Macola part", "SAP part", "Confirmed", "Source", "Note"]
+OVERRIDE_COLUMNS = ["Source", "Part", "Phantom", "Note"]
 
 # Row status on 'Side by side' that are not Layer 1 statuses
 GROUP_SAME = "Group – same number"
@@ -302,9 +303,25 @@ def _accepted_pairs(part_matches: pd.DataFrame | None) -> dict:
     return pairs
 
 
+def _group_pairs(group_map: pd.DataFrame | None) -> dict:
+    """Macola group key -> (SAP group key, status, detail) for one-to-one rows of the Group map."""
+    out: dict = {}
+    if group_map is None or group_map.empty:
+        return out
+    for _, r in group_map.iterrows():
+        m, s = str(r.get("Macola number", "") or ""), str(r.get("SAP number", "") or "")
+        if not m or not s or ";" in m or ";" in s:
+            continue
+        mk = normalize_part(m, strip_dashes=True)
+        sk = normalize_part(s, strip_dashes=True, strip_leading_zeros=True)
+        out[mk] = (sk, str(r.get("Status", "")), str(r.get("Detail", "")))
+    return out
+
+
 def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataFrame,
                        part_matches: pd.DataFrame | None = None,
-                       macola_inactive: set | None = None) -> pd.DataFrame:
+                       macola_inactive: set | None = None,
+                       group_map: pd.DataFrame | None = None) -> pd.DataFrame:
     """Align the two trees on matched parts.
 
     Walks the Macola tree depth-first. Each Macola line is paired with an unused
@@ -324,6 +341,9 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
         s_by_part.setdefault(str(s_by_id[lid]["part"]), []).append(lid)
 
     xref = _accepted_pairs(part_matches)
+    gpairs = _group_pairs(group_map)
+    for mk, (sk, _st, _d) in gpairs.items():
+        xref.setdefault(mk, sk)
     l1_status = dict(zip(layer1["Part"].astype(str), layer1["Status"])) if not layer1.empty else {}
     l1_note = dict(zip(layer1["Part"].astype(str), layer1["Note"])) if not layer1.empty else {}
 
@@ -360,7 +380,12 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
         if sid is not None and s_pos[sid] >= j:
             emit_sap_only(s_pos[sid])
             j = s_pos[sid] + 1
-        rows.append(_side_row(m_by_id[mid], s_by_id[sid] if sid is not None else None, l1_status, l1_note))
+        row = _side_row(m_by_id[mid], s_by_id[sid] if sid is not None else None, l1_status, l1_note)
+        g = gpairs.get(str(m_by_id[mid]["part"]))
+        if sid is not None and g and row[SIDE_COLUMNS.index("Status")] in (GROUP_SAME, TYPE_DIFFERS):
+            row[SIDE_COLUMNS.index("Status")] = f"Group: {g[1]}" if g[1] else GROUP_SAME
+            row[SIDE_COLUMNS.index("Note")] = g[2] or row[SIDE_COLUMNS.index("Note")]
+        rows.append(row)
         if sid is not None:
             emitted_sap.add(sid)
     emit_sap_only(len(s_order))
@@ -511,21 +536,28 @@ def _editable(previous: pd.DataFrame | None, columns: list) -> pd.DataFrame:
 def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    part_matches: pd.DataFrame | None = None, group_map: pd.DataFrame | None = None,
                    previous_sheets: dict | None = None, extra_info: list | None = None,
-                   validated_by: str = "", layer2_built: bool | None = None) -> ComparisonRun:
+                   validated_by: str = "", layer2_built: bool | None = None,
+                   extra_anomalies: list | None = None, unit_changes: dict | None = None,
+                   crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None) -> ComparisonRun:
     """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing."""
     unit_map = unit_map or UnitMap()
     previous_sheets = previous_sheets or {}
-    layer1_table = compare_layer1(macola.lines, sap.lines, unit_map).table
+    layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap.lines, unit_map).table, unit_changes)
     disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
 
     anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True))
     anomalies += sap.anomalies
     anomalies += structure_differences(macola.lines, sap.lines)
+    if extra_anomalies:
+        # Layer 2 classifies empty phantoms (physical part = High); drop the generic duplicate entry
+        if any("empty" in str(a.get("type", "")).lower() for a in extra_anomalies):
+            anomalies = [a for a in anomalies if a.get("type") != "Phantom with no components"]
+        anomalies += list(extra_anomalies)
     anom = anomaly_frame(anomalies)
 
     m_inactive = inactive_line_ids(macola.lines)
     all_lines = _all_lines(macola.lines, sap.lines, m_inactive)
-    tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive)
+    tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive, group_map)
     inactive = _inactive_table(macola.lines, sap.lines, m_inactive)
     unmatched = _unmatched(layer1_table, macola.lines, sap.lines, part_matches)
     gm = group_map if group_map is not None else pd.DataFrame(columns=GROUP_MAP_COLUMNS)
@@ -567,12 +599,41 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         side_by_side=layer1_table, discrepancies=disc, anomalies=anom, all_lines=all_lines,
         unit_map=unit_map, run_info=info, tree=tree, inactive=inactive, group_map=gm,
         unmatched=unmatched,
-        crossref=_editable(previous_sheets.get(CROSSREF), CROSSREF_COLUMNS),
-        overrides=_editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS),
+        crossref=crossref if crossref is not None else _editable(previous_sheets.get(CROSSREF), CROSSREF_COLUMNS),
+        overrides=(overrides if overrides is not None
+                   else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
         validation=validation, validated=validated, layer2_built=built,
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     return run
+
+
+UNIT_CHANGE_NOTE = "Unit change across a phantom"
+
+
+def apply_unit_changes(layer1: pd.DataFrame, unit_changes: dict | None) -> pd.DataFrame:
+    """Parts flattened through a phantom with a different unit: 'Unit mismatch – review', never converted.
+
+    unit_changes: {(source, line_id): detail} from Layer 2 (groups.unit_change_lines).
+    Both original quantities stay on the row; the converted quantity and difference are cleared.
+    """
+    if not unit_changes or layer1.empty:
+        return layer1
+    t = layer1.copy()
+    for i, r in t.iterrows():
+        details = []
+        for source, col in (("Macola", "Macola lines"), ("SAP", "SAP lines")):
+            for x in str(r.get(col, "") or "").split(", "):
+                if x.strip().isdigit() and (source, int(x)) in unit_changes:
+                    details.append(f"{source} line {x}: {unit_changes[(source, int(x))]}")
+        if details:
+            t.at[i, "Status"] = UNIT_MISMATCH
+            t.at[i, "Severity"] = SEVERITY[UNIT_MISMATCH]
+            t.at[i, "SAP qty in Macola unit"] = ""
+            t.at[i, "Difference"] = ""
+            note = f"{UNIT_CHANGE_NOTE} (quantity per model not meaningful): " + " ".join(details)
+            t.at[i, "Note"] = note + (" " + r["Note"] if r["Note"] else "")
+    return t
 
 
 def anomaly_frame(anomalies: list) -> pd.DataFrame:

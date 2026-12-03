@@ -199,3 +199,30 @@ def test_unit_map_sheet_read_back(run, tmp_path):
     path = write_workbook(run, tmp_path / "r.xlsx")
     um = UnitMap.from_frame(pd.read_excel(path, sheet_name="Unit map", dtype=str))
     assert um.rows == UnitMap().rows
+
+
+def test_unit_change_across_phantom_is_unit_mismatch(macola, sap):
+    lid = int(sap.lines.loc[sap.lines["part"] == "70000121", "line_id"].iloc[0])
+    r = run_comparison(macola, sap, unit_changes={("SAP", lid): "Phantom 1 KG, component 6 PC."})
+    row = r.side_by_side.set_index("Part").loc["70000121"]
+    assert row["Status"] == "Unit mismatch – review" and row["Severity"] == "High"
+    assert row["Note"].startswith("Unit change across a phantom") and "1 KG" in row["Note"]
+    assert row["Macola qty"] != "" and row["SAP qty"] != ""  # both originals kept
+    assert "70000121" in set(r.discrepancies["Part"])
+
+
+def test_layer2_anomalies_replace_generic_empty_phantom(macola, sap):
+    extra = [{"source": "SAP", "type": "Empty phantom on a physical part", "severity": "High",
+              "part": "70800200", "description": "x", "line_id": 1, "detail": "d"}]
+    r = run_comparison(macola, sap, extra_anomalies=extra)
+    assert "Phantom with no components" not in set(r.anomalies["Type"])
+    assert r.anomalies.iloc[0]["Severity"] == "High"
+
+
+def test_group_map_pairs_groups_on_side_by_side(macola, sap):
+    gm = pd.DataFrame([["GRP,HSG", "70000100", "Housing", "70800100", "Same contents, different number",
+                        "Review", "Phantom", "Phantom", "screw differs"]], columns=rp.GROUP_MAP_COLUMNS)
+    r = run_comparison(macola, sap, group_map=gm)
+    row = r.tree[r.tree["Macola number"] == "70000100"].iloc[0]
+    assert row["SAP number"].lstrip("0") == "70800100"
+    assert row["Status"] == "Group: Same contents, different number"
