@@ -19,7 +19,7 @@ BOMCompare\
 
 ## A. Install for users
 
-1. Save the `BOMCompare_v<version>_<commit>.zip` from the BOMCompare-windows artifact to your **Documents** folder.
+1. Save `BOMCompare_<version>.zip` from the Releases page (section B) to your **Documents** folder.
 2. Right-click the zip > **Properties**. If there is an **Unblock** box at the bottom, tick it and click **OK**.
 3. Right-click the zip > **Extract All...** > **Extract**.
 4. Open the extracted **BOMCompare** folder and double-click **BOMCompare.exe**.
@@ -33,14 +33,16 @@ Updating: close BOMCompare, delete the old BOMCompare folder, repeat steps 1 to 
 
 ## B. Where releases come from
 
-Releases are built **only in GitHub Actions**, never on the laptop (SentinelOne quarantined a locally built exe).
-No thread launches, self-tests or builds an .exe on the laptop; only Jacob double-clicks the app.
+Download from the repository's **Releases** page, the one marked **Latest**:
+<https://github.com/1968belair-netizen/bom-compare-tool/releases/latest>
+The attached file is `BOMCompare_<version>.zip` (for example `BOMCompare_0.9.0.zip`). It has **no config**:
+after extracting, copy your `config.local.ini` next to `BOMCompare.exe`. Then follow section A.
 
-1. Open the release run named in the release note (e.g. tag `v0.9.0`), or
-   <https://github.com/1968belair-netizen/bom-compare-tool/actions/workflows/build.yml> and the newest green run on `main`.
-2. Scroll to **Artifacts** and download **BOMCompare-windows**. It contains `BOMCompare_v<version>_<commit>.zip`.
-3. The zip has **no config**. After extracting, copy your `config.local.ini` next to `BOMCompare.exe`.
-4. Install it with section A.
+How releases are made: only GitHub Actions builds them, never the laptop (SentinelOne quarantined a locally
+built exe). No thread launches, self-tests or builds an .exe on the laptop; only Jacob double-clicks the app.
+A release is a version: when `bom_compare.__version__` changes and the build on `main` is green, Actions
+publishes GitHub Release `v<version>` with the zip attached. Builds with an unchanged version only upload the
+`BOMCompare-windows` artifact (for testing) and do not touch the Releases page.
 
 ## D. Quick check of any install
 

@@ -235,6 +235,7 @@ def test_release_is_built_in_actions_only():
     assert not (ROOT / "packaging" / "build_release.py").exists()
     wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "name: BOMCompare-windows\n" in wf and 'tags: ["v*"]' in wf
+    assert "gh release create" in wf and "--latest" in wf and 'BOMCompare_$ver.zip' in wf
 
 
 def test_app_uses_no_ctypes():
