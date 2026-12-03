@@ -224,6 +224,7 @@ __marimo__/
 
 # ---- BOM Comparison Tool: keep real data, settings and output out of the repo ----
 local/
+Local/
 discovery/
 output/
 *.xlsx
