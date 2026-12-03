@@ -83,7 +83,7 @@ Options:
 | `--model NAME` | Model name for the report (default: from the SAP file name) |
 | `--as-of YYYY-MM-DD` | Macola as-of date (default today) |
 | `--previous REPORT` | Earlier report with edited Cross-reference / Overrides / Unit map (`--crossref` and `--unit-map` mean the same) |
-| `--order-qty N` | SAP order quantity (default 1) |
+| `--order-qty N` | SAP order quantity (default: from the export's RawHeader sheet, else 1) |
 | `--tolerance 0.02` | Converted-unit tolerance (default ±2 %) |
 | `--validated-by "..."` | Only after the 9.4 gate is signed off |
 | `--out FILE_OR_FOLDER` | Where to write (default `output\`) |

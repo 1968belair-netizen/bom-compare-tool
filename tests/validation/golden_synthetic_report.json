@@ -326,6 +326,7 @@
   ["As-of date", "2026-12-03"],
   ["Macola source", "Saved query result: macola_TST-100-SYN.csv"],
   ["SAP file", "TST-100-SYN_BoM_900000100_9999_20261203.xlsx"],
+  ["SAP order quantity used", "1.0 (from the export's RawHeader sheet)"],
   ["Layer 2", "Group matching and part matching ran."],
   ["SAP order qty", 1],
   ["SAP source file", "TST-100-SYN_BoM_900000100_9999_20261203.xlsx"],
