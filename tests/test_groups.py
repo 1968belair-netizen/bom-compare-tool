@@ -1,0 +1,125 @@
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
+
+import layer2_boms as l2  # noqa: E402
+from bom_compare import groups as G  # noqa: E402
+from bom_compare.groups import GROUP_MAP_COLUMNS, match_groups, match_groups_detailed  # noqa: E402
+
+
+@pytest.fixture
+def table():
+    return match_groups(l2.macola_lines(), l2.sap_lines())
+
+
+def _status(table, m, s):
+    hit = table[(table["Macola number"] == m) & (table["SAP number"] == s)]
+    assert len(hit) == 1, f"{m!r}/{s!r} rows: {len(hit)}\n{table[['Macola number', 'SAP number', 'Status']]}"
+    return hit.iloc[0]
+
+
+def test_contract_columns(table):
+    assert list(table.columns) == GROUP_MAP_COLUMNS
+
+
+@pytest.mark.parametrize("pair,status", sorted(l2.EXPECTED_GROUP_STATUS.items()))
+def test_each_status(table, pair, status):
+    assert _status(table, *pair)["Status"] == status
+
+
+def test_all_six_statuses_covered(table):
+    for st in (G.MATCH, G.SAME_CONTENTS, G.COMBINED, G.SPLIT, G.TYPE_DIFFERS, G.CONTENT_DIFFERS):
+        assert st in set(table["Status"])
+
+
+def test_every_group_exactly_once():
+    mac, sap = l2.macola_lines(), l2.sap_lines()
+    res = match_groups_detailed(mac, sap)
+    t = res.table
+    for side, groups in (("Macola", res.macola_groups), ("SAP", res.sap_groups)):
+        listed = [n for cell in t[f"{side} number"] for n in cell.split("; ") if n]
+        # single lines named on Type differs rows are not groups on that side
+        listed = [n for n in listed if n in {g.number for g in groups.values()}]
+        assert Counter(listed) == Counter(g.number for g in groups.values())
+
+
+def test_severity(table):
+    assert set(table.loc[table["Status"] == G.MATCH, "Severity"]) == {""}
+    assert set(table.loc[table["Status"] != G.MATCH, "Severity"]) == {"Review"}
+
+
+def test_type_details(table):
+    r = _status(table, "70000110", "70000110")
+    assert (r["Macola type"], r["SAP type"]) == ("Phantom", "Single part")
+    r = _status(table, "70000700", "70000700")
+    assert (r["Macola type"], r["SAP type"]) == ("Subassembly", "Phantom")
+    assert "Contents are the same" in r["Detail"]
+
+
+def test_content_differs_detail(table):
+    assert "70000202 PC qty 4 vs 3" in _status(table, "70000200", "70000200")["Detail"]
+    d = _status(table, "70000800", "70800800")["Detail"]
+    assert "70000803 PC only in Macola" in d and "70000804 PC only in SAP" in d
+
+
+def test_empty_phantom(table):
+    r = _status(table, "", "70800990")
+    assert r["SAP type"] == "Phantom, no components"
+    assert "no components" in r["Detail"]
+
+
+def test_empty_phantom_on_both_sides_same_number_matches():
+    mac = l2.build_lines([(1, "70800990", "GRP,EMPTY", 1, "EA", True)], "Macola")
+    sap = l2.build_lines([(1, "70800990", "Empty", 1, "PC", True)], "SAP")
+    t = match_groups(mac, sap)
+    assert list(t["Status"]) == [G.MATCH]
+
+
+def test_confirmed_crossref_turns_similar_into_same_contents():
+    import pandas as pd
+    mac, sap = l2.macola_lines(), l2.sap_lines()
+    parts = pd.DataFrame({"Macola part": ["70000803"], "SAP part": ["70000804"], "Status": ["Matched"]})
+    # exact matches must be listed too when a frame is given
+    both = sorted(set(mac["part"]) & set(sap["part"]))
+    parts = pd.concat([parts, pd.DataFrame({"Macola part": both, "SAP part": both, "Status": "Matched"})])
+    t = match_groups(mac, sap, parts)
+    assert _status(t, "70000800", "70800800")["Status"] == G.SAME_CONTENTS
+
+
+def test_qty_per_one_group_not_per_model():
+    # group used twice per model; SAP-style extended quantities
+    mac = l2.build_lines([(1, "71", "GRP", 2, "EA", True), (2, "72", "X", 3, "EA", False)], "Macola")
+    sap = l2.build_lines([(1, "71", "G", 2, "PC", True), (2, "72", "X", 3, "PC", False)], "SAP")
+    assert match_groups(mac, sap)["Status"].tolist() == [G.MATCH]
+    res = match_groups_detailed(mac, sap)
+    assert res.macola_groups["71"].contents == Counter({("72", "PC"): 3.0})
+
+
+def test_inactive_lines_left_out_and_noted():
+    mac = l2.build_lines([(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False),
+                          (2, "73", "OLD", 1, "EA", False)], "Macola", inactive={"73"})
+    sap = l2.build_lines([(1, "71", "G", 1, "PC", True), (2, "72", "X", 1, "PC", False)], "SAP")
+    r = match_groups(mac, sap).iloc[0]
+    assert r["Status"] == G.MATCH
+    assert "1 inactive line(s) left out" in r["Detail"]
+
+
+def test_dash_number_shown_as_given():
+    mac = l2.build_lines([(1, "7000010", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)],
+                         "Macola", raw={"7000010": "70000-10"})
+    sap = l2.build_lines([(1, "7000010", "G", 1, "PC", True), (2, "72", "X", 1, "PC", False)], "SAP")
+    r = match_groups(mac, sap).iloc[0]
+    assert (r["Macola number"], r["SAP number"], r["Status"]) == ("70000-10", "7000010", G.MATCH)
+
+
+def test_repeated_group_noted_once():
+    tree = [(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False),
+            (1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)]
+    mac = l2.build_lines(tree, "Macola")
+    sap = l2.build_lines([(1, "71", "G", 1, "PC", True), (2, "72", "X", 1, "PC", False)], "SAP")
+    t = match_groups(mac, sap)
+    assert len(t) == 1 and "appears 2 times" in t.iloc[0]["Detail"]
