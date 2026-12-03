@@ -31,6 +31,29 @@ Options: (a) strip leading zeros on both sides when the number is all digits aft
 
 ## B. Layer 2
 
+**B1. Do migration-mapping claims that agree with the BOMs count as matches?**
+Options: (a) no, they become "Proposed – confirm" rows that a person confirms in the Cross-reference sheet; (b) yes, apply them automatically when quantity, unit and group agree.
+**Recommended: (a)**, because the plan says nothing from the migration is trusted by default. Went with (a).
+
+**B2. Group map statuses beyond the six in the plan.**
+Groups with no counterpart need a status so every group appears exactly once. Options: (a) add "Only in Macola" and "Only in SAP" (Review); (b) fold them into "Content differs".
+**Recommended: (a)**. Went with (a).
+
+**B3. How to tell an empty phantom on a physical part (High) from an empty housing phantom (Review).**
+Options: (a) description keywords, editable lists in `groups.py` (housing words win, then physical words such as NAMEPLATE, VALVE, LABEL, PAINT, OIL, SCREW, GASKET, then assembly words such as GRP, COMPL, ASSY), with anything else "Empty phantom, not classified" (Review); (b) a user-edited classification sheet; (c) treat every empty phantom as High.
+**Recommended: (a) now, (b) later if the lists miss real cases.** Went with (a). Laptop answer (2026-12-03): 30809163 "Eccentric shaft" is a phantom wrapping one physical part (shaft 30111860, same description), empty in this order, so the model's shaft is missing: **High**. Added rule, checked before the keywords: an empty phantom whose description equals a physical (non-phantom) part's elsewhere in the same BOM is "Empty phantom on a physical part" (High) and names that part. The same rule will catch 30809143 (housing) and 30809169 (piston/rod) if their physical twins are on the order.
+
+**B4. When are two groups with different numbers "similar" (Content differs) instead of unrelated?**
+Options: (a) at least half of the larger group's part numbers are shared; (b) a stricter 75 %.
+**Recommended: (a)**, it catches the housing case from section 2.3 (all but the screw shared). Went with (a); the cut-off is `SIMILAR_MIN` in `groups.py`.
+
+**B6. Which unit changes across a phantom are High?**
+Options: (a) only when the phantom's own unit is not a count unit (EA/PC) and differs from the component's, e.g. top coat phantom 0.328 KG with paint 1 GAL; (b) every phantom/component unit difference, which would also flag every 1 PC phantom holding oil in L or paint in KG.
+**Recommended: (a)**, because a phantom counted in pieces multiplies through correctly. Went with (a). Layer 1 showing those flattened quantities as "Unit mismatch – review" needs `compare.py` (Package A/C); `groups.unit_change_lines()` gives the affected lines.
+
+**B5. Which part matches count when matching groups by contents?**
+Only exact numbers and confirmed cross-references. Suggestions and mapping proposals count from the next run, after a person confirms them. No alternative proposed; listed so it is a visible decision.
+
 ## C. Excel report and pipeline
 
 **C1. How does a report stop saying "NOT VALIDATED"?**
