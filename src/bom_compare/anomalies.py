@@ -16,6 +16,7 @@ def find_anomalies(lines: pd.DataFrame) -> list[dict]:
     out: list[dict] = []
     out += empty_phantoms(lines)
     out += zero_qty(lines)
+    out += inactive(lines)
     out += replaced_by(lines)
     out += duplicate_lines(lines)
     out += repeated_group_types(lines)
@@ -42,6 +43,11 @@ def empty_phantoms(lines: pd.DataFrame) -> list[dict]:
 def zero_qty(lines: pd.DataFrame) -> list[dict]:
     rows = lines[lines["qty_per_parent"] == 0]
     return [_a(r, "Quantity 0", f"path {r['path']}") for _, r in rows.iterrows()]
+
+
+def inactive(lines: pd.DataFrame) -> list[dict]:
+    rows = lines[lines["is_inactive"]]
+    return [_a(r, "Obsolete / inactive line (kept)", f"path {r['path']}") for _, r in rows.iterrows()]
 
 
 def replaced_by(lines: pd.DataFrame) -> list[dict]:

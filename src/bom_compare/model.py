@@ -16,6 +16,7 @@ One row per input line, nothing dropped. Columns:
     is_phantom      True if the line is a phantom / group by evidence
     phantom_evidence short text: why it is (or might be) a phantom
     path            ' > '-joined part numbers from level 1 down to this line
+    is_inactive     True if the source marks the line obsolete/inactive (kept, never dropped)
     has_children    filled by finalize(): True if any line points to it
 """
 
@@ -38,6 +39,7 @@ LINE_COLUMNS = [
     "is_phantom",
     "phantom_evidence",
     "path",
+    "is_inactive",
     "has_children",
 ]
 
@@ -45,6 +47,9 @@ LINE_COLUMNS = [
 def finalize(lines: pd.DataFrame) -> pd.DataFrame:
     """Fill has_children and order the columns."""
     lines = lines.copy()
+    if "is_inactive" not in lines:
+        lines["is_inactive"] = False
+    lines["is_inactive"] = lines["is_inactive"].fillna(False).astype(bool)
     parents = set(lines["parent_line_id"].dropna().astype(int))
     lines["has_children"] = lines["line_id"].isin(parents)
     lines["parent_line_id"] = lines["parent_line_id"].astype("object")

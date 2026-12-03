@@ -21,6 +21,9 @@ Edge cases covered (plan sections 2, 4, 9):
   with a different screw number (70000106 vs 70000107)
 - nested phantom in SAP (70800410 inside 70800400)
 - qty differs (valve 70000170: 2 vs 3)
+- Macola item numbers with dashes (700001-01 etc.), matched to SAP after stripping
+- make/buy + stocked + obsolete columns (names are placeholders; only used with a
+  custom column map until discovery confirms them)
 """
 
 from __future__ import annotations
@@ -95,9 +98,9 @@ def sap_rawdata() -> pd.DataFrame:
 # (level, component, desc_1, desc_2, qty per parent, unit)
 _MACOLA_TREE = [
     (1, "70000100", "GRP,HSG,TST-100,AIR", "", 1, "EA"),
-    (2, "70000101", "HOUSING", "TST-100", 1, "EA"),
+    (2, "700001-01", "HOUSING", "TST-100", 1, "EA"),
     (2, "70000102", "ASSY,PSTN/ROD", "", 4, "EA"),
-    (3, "70000103", "PISTON", "", 1, "EA"),
+    (3, "700001-03", "PISTON", "", 1, "EA"),
     (3, "70000104", "ROD,CONNECTING", "", 1, "EA"),
     (3, "70000105", "WASHER,THRUST", "", 1, "EA"),
     (2, "70000106", "SCREW,M8X16-10.9", "", 8, "EA"),
@@ -109,17 +112,20 @@ _MACOLA_TREE = [
     (2, "70000122", "WASHER,TERMINAL", "", 2, "EA"),
     (2, "70000122", "WASHER,TERMINAL", "", 2, "EA"),
     (2, "70000123", "LABEL,WARNING", "", 1, "EA"),
-    (1, "70000130", "MOTOR", "", 1, "EA"),
+    (1, "700001-30", "MOTOR", "", 1, "EA"),
     (1, "70000140", "OIL,POE", "", 0.7, "GA"),
     (1, "70000150", "PAINT,TOP COAT", "", 0.1, "GA"),
     (1, "70000155", "PAINT,HARDENER", "", 0.05, "GA"),
     (1, "70000160", "SEAL,OBSOLETE", "", 0, "EA"),
     (1, "70000161", "REPLACED BY 700001-62-2K", "", 0.085, "GA"),
-    (1, "70000170", "VALVE,SERVICE", "", 2, "EA"),
+    (1, "700001-70", "VALVE,SERVICE", "", 2, "EA"),
     (1, "70000180", "BRACKET", "", 1, "EA"),
     (1, "70000190", "BOX,PACKAGING", "", 1, "EA"),
     (1, "70000195", "FILTER", "", 1, "EA"),
 ]
+
+
+_MANUFACTURED = {"70000100", "70000110", "70000120", "70000102"}
 
 
 def macola_query_result() -> pd.DataFrame:
@@ -133,6 +139,10 @@ def macola_query_result() -> pd.DataFrame:
             "lvl": str(lvl), "path": path, "parent": parent, "component": comp,
             "desc_1": d1, "desc_2": d2, "qty_per_parent": str(qty), "qty_extended": f"{ext:g}",
             "uom": unit,
+            # Placeholder item-master columns (see MACOLA_COLUMNS: not mapped by default)
+            "make_buy": "M" if comp in _MANUFACTURED else "P",
+            "stocked": "N" if comp in _MANUFACTURED else "Y",
+            "obsolete": "Y" if comp == "70000160" else "N",
         })
         stack[lvl] = (comp, path, ext)
     return pd.DataFrame(rows)

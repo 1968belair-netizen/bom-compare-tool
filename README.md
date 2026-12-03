@@ -77,6 +77,12 @@ tests/               pytest, synthetic fixtures in tests/fixtures/
 ## For the laptop session (after discovery)
 - Update `MACOLA_COLUMNS` in `src/bom_compare/macola_loader.py` with the real
   column names and set `MACOLA_COLUMNS_CONFIRMED = True`.
+- Discovery findings already built in as settings at the top of
+  `macola_loader.py`, still unconfirmed: dashes are stripped from Macola item
+  numbers (`MACOLA_STRIP_DASHES`), groups are manufactured + non-stocked items
+  with components (map the `make_buy` and `stocked` columns), quantities may
+  already be extended per compressor (`MACOLA_QTY_IS_EXTENDED`), and obsolete
+  lines are kept and marked inactive (map the `obsolete` column).
 - Check the SAP assumption in `sap_loader.py`: a component row with Order level L
   and Order path P belongs to the phantom row at level L-1 with the same Order
   path. Unresolved rows are kept and reported, never dropped.

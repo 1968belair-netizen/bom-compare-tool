@@ -34,9 +34,24 @@ MACOLA_COLUMNS = {
     "qty_per_parent": "qty_per_parent",  # PLACEHOLDER (bmprdstr_sql.qty_per_par)
     "qty_extended": "qty_extended",  # PLACEHOLDER (computed in STEP 6)
     "unit": "uom",  # PLACEHOLDER: real unit column unknown until discovery
-    "phantom_flag": None,  # PLACEHOLDER: no confirmed phantom/kit flag yet (plan Q3)
+    "phantom_flag": None,  # Discovery (unconfirmed): Macola has NO phantom/kit flag
+    "make_buy": None,  # PLACEHOLDER: manufactured/purchased column (item master)
+    "stocked": None,  # PLACEHOLDER: stocked Y/N column (item master)
+    "obsolete": None,  # PLACEHOLDER: obsolete / inactive marker column
 }
 REQUIRED = ["level", "component", "qty_per_parent"]
+
+# ---- Settings from Macola discovery 2026-12-03, NOT yet approved as plan changes ----
+# Macola item numbers carry dashes (308072-35) where SAP has none (30807235).
+MACOLA_STRIP_DASHES = True
+# True if the quantity column of the explosion is already per ONE compressor
+# (extended), so it must not be multiplied through the parents again.
+MACOLA_QTY_IS_EXTENDED = False
+# Groups = manufactured, non-stocked items with components.
+MAKE_BUY_MANUFACTURED = {"M", "MFG", "MANUFACTURED"}
+STOCKED_NO = {"N", "NO", "0", "FALSE"}
+# Values of the obsolete column that mean "inactive". Inactive lines are KEPT and marked.
+OBSOLETE_TRUE = {"Y", "YES", "1", "TRUE", "O", "OBSOLETE"}
 
 # Values of the (future) phantom flag column that mean "phantom/kit".
 PHANTOM_FLAG_TRUE = {"Y", "YES", "1", "TRUE", "P", "K"}
@@ -67,7 +82,13 @@ def _resolve(frame: pd.DataFrame, column_map: dict) -> tuple[dict, list]:
     return resolved, missing
 
 
-def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | None = None) -> MacolaBom:
+def load_macola_frame(
+    frame: pd.DataFrame,
+    model: str = "",
+    column_map: dict | None = None,
+    strip_dashes: bool | None = None,
+    qty_is_extended: bool | None = None,
+) -> MacolaBom:
     """Build the normalized Macola line table from a query-result DataFrame.
 
     Parent links come from the path column when present; otherwise from the
@@ -75,6 +96,8 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
     up), which also fits an indented report.
     """
     column_map = column_map or MACOLA_COLUMNS
+    strip_dashes = MACOLA_STRIP_DASHES if strip_dashes is None else strip_dashes
+    qty_is_extended = MACOLA_QTY_IS_EXTENDED if qty_is_extended is None else qty_is_extended
     cols, missing = _resolve(frame, column_map)
     if missing:
         raise ValueError(f"Macola data is missing required columns: {missing}")
@@ -87,10 +110,15 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
         )
     if "unit" not in cols:
         result.warnings.append("No Macola unit column found; units treated as blank.")
-    if "phantom_flag" not in cols:
+    if "phantom_flag" not in cols and not ("make_buy" in cols and "stocked" in cols):
         result.warnings.append(
-            "No Macola phantom/kit flag column; phantoms identified by 'GRP' in description only."
+            "No Macola phantom flag or make/buy + stocked columns; groups identified by 'GRP' "
+            "in description and by having components only."
         )
+    if strip_dashes:
+        result.warnings.append("Macola item numbers: dashes stripped (setting from discovery, unconfirmed).")
+    if qty_is_extended:
+        result.warnings.append("Macola quantities read as already extended per model (setting, unconfirmed).")
 
     records = []
     for i, (_, row) in enumerate(frame.iterrows()):
@@ -103,7 +131,7 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
                 "line_id": i + 1,
                 "input_row": i + 2,
                 "level": int(to_number(row[cols["level"]])),
-                "part": normalize_part(raw),
+                "part": normalize_part(raw, strip_dashes=strip_dashes),
                 "part_raw": raw,
                 "description": " ".join(x for x in (d1, d2) if x),
                 "qty_per_parent": to_number(row[cols["qty_per_parent"]]),
@@ -111,10 +139,13 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
                 "unit": normalize_unit(row[cols["unit"]]) if "unit" in cols else "",
                 "path_in": to_text(row[cols["path"]]) if "path" in cols else "",
                 "flag": to_text(row[cols["phantom_flag"]]).upper() if "phantom_flag" in cols else "",
+                "make_buy": to_text(row[cols["make_buy"]]).upper() if "make_buy" in cols else "",
+                "stocked": to_text(row[cols["stocked"]]).upper() if "stocked" in cols else "",
+                "is_inactive": "obsolete" in cols and to_text(row[cols["obsolete"]]).upper() in OBSOLETE_TRUE,
             }
         )
 
-    _link_parents(records, use_path="path" in cols)
+    _link_parents(records, use_path="path" in cols, strip_dashes=strip_dashes)
 
     by_id = {r["line_id"]: r for r in records}
     for r in records:
@@ -125,7 +156,12 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
             qty *= cur["qty_per_parent"]
             cur = by_id.get(cur["parent_line_id"]) if cur["parent_line_id"] else None
         r["path"] = " > ".join(reversed(chain))
-        r["qty_extended"] = r["qty_extended_in"] if r["qty_extended_in"] is not None else qty
+        if r["qty_extended_in"] is not None:
+            r["qty_extended"] = r["qty_extended_in"]
+        elif qty_is_extended:
+            r["qty_extended"] = r["qty_per_parent"]
+        else:
+            r["qty_extended"] = qty
 
     child_parents = {r["parent_line_id"] for r in records if r["parent_line_id"]}
     for r in records:
@@ -134,6 +170,12 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
             evidence.append("Macola phantom/kit flag")
         if GRP_PATTERN.search(r["description"].upper()):
             evidence.append("'GRP' in description")
+        if (
+            r["line_id"] in child_parents
+            and r["make_buy"] in MAKE_BUY_MANUFACTURED
+            and r["stocked"] in STOCKED_NO
+        ):
+            evidence.append("manufactured, non-stocked, has components")
         r["is_phantom"] = bool(evidence)
         if r["line_id"] in child_parents and not evidence:
             evidence.append("has components (subassembly)")
@@ -143,14 +185,14 @@ def load_macola_frame(frame: pd.DataFrame, model: str = "", column_map: dict | N
     return result
 
 
-def _link_parents(records: list, use_path: bool) -> None:
+def _link_parents(records: list, use_path: bool, strip_dashes: bool = False) -> None:
     if use_path and all(r["path_in"] for r in records):
         first_by_path = {}
         for r in records:
-            key = _path_key(r["path_in"])
+            key = _path_key(r["path_in"], strip_dashes)
             first_by_path.setdefault(key, r["line_id"])
         for r in records:
-            parts = _path_key(r["path_in"])
+            parts = _path_key(r["path_in"], strip_dashes)
             r["parent_line_id"] = first_by_path.get(parts[:-1]) if len(parts) > 1 else None
         return
     stack: dict[int, int] = {}
@@ -162,5 +204,5 @@ def _link_parents(records: list, use_path: bool) -> None:
             del stack[deeper]
 
 
-def _path_key(path: str) -> tuple:
-    return tuple(normalize_part(p) for p in path.split(">"))
+def _path_key(path: str, strip_dashes: bool = False) -> tuple:
+    return tuple(normalize_part(p, strip_dashes=strip_dashes) for p in path.split(">"))

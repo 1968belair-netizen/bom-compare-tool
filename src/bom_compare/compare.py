@@ -74,7 +74,10 @@ def _side(lines: pd.DataFrame) -> dict:
     leaves = lines[~lines["has_children"]]
     out: dict = {}
     for _, r in leaves.iterrows():
-        d = out.setdefault(r["part"], {"units": {}, "desc": r["description"], "paths": [], "line_ids": []})
+        d = out.setdefault(
+            r["part"], {"units": {}, "desc": r["description"], "paths": [], "line_ids": [], "inactive": 0}
+        )
+        d["inactive"] += bool(r["is_inactive"])
         d["units"][r["unit"]] = d["units"].get(r["unit"], 0.0) + float(r["qty_extended"])
         d["paths"].append(r["path"])
         d["line_ids"].append(int(r["line_id"]))
@@ -118,6 +121,11 @@ def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | 
             _judge(row, m["units"], s["units"], unit_map)
         if s and not m and any(sap.loc[sap["line_id"].isin(s["line_ids"]), "is_phantom"]):
             row["Note"] = (row["Note"] + " " if row["Note"] else "") + "SAP phantom with no components."
+        for side_name, d in (("Macola", m), ("SAP", s)):
+            if d and d["inactive"]:
+                row["Note"] = (row["Note"] + " " if row["Note"] else "") + (
+                    f"{d['inactive']} of {len(d['line_ids'])} {side_name} line(s) marked obsolete/inactive."
+                )
         row["Severity"] = SEVERITY[row["Status"]]
         rows.append(row)
 

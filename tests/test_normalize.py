@@ -28,3 +28,8 @@ def test_units_and_numbers():
     assert to_number(None) == 0.0
     assert to_text(float("nan")) == ""
     assert header_key("  Base Unit  of Measure ") == "base unit of measure"
+
+
+def test_dash_stripping():
+    assert normalize_part("308072-35", strip_dashes=True) == "30807235"
+    assert normalize_part("308072-35") == "308072-35"

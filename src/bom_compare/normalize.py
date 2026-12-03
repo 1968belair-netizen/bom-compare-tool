@@ -6,6 +6,7 @@ Rules (plan section 4):
 - SAP pads purely numeric material numbers with leading zeros
   (000000000100036126). Those zeros are stripped for SAP only, and only when
   the whole value is digits. Macola numbers such as 099002102X are kept as-is.
+- Macola dashes (308072-35) are stripped when the Macola loader asks for it.
 - Units are trimmed and upper-cased. Equivalence/conversion is NOT done here;
   that is the Unit map's job (units.py).
 """
@@ -44,9 +45,14 @@ def to_text(value) -> str:
     return str(value).strip()
 
 
-def normalize_part(value, strip_leading_zeros: bool = False) -> str:
-    """Normalize an item / material number to comparable text."""
+def normalize_part(value, strip_leading_zeros: bool = False, strip_dashes: bool = False) -> str:
+    """Normalize an item / material number to comparable text.
+
+    strip_dashes: Macola writes 308072-35 where SAP has 30807235.
+    """
     text = to_text(value).upper()
+    if strip_dashes:
+        text = text.replace("-", "")
     if strip_leading_zeros and text.isdigit():
         text = text.lstrip("0") or "0"
     return text

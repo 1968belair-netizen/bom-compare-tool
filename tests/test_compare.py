@@ -74,7 +74,7 @@ def test_qty_zero_and_replaced_by_still_compared(run):
 
 def test_mixed_units_on_one_side_go_to_review():
     m = syn.macola_query_result()
-    extra = m[m["component"] == "70000130"].copy()
+    extra = m[m["component"] == "700001-30"].copy()
     extra["uom"] = "FT"
     m = pd.concat([m, extra], ignore_index=True)
     run = compare_layer1(load_macola_frame(m).lines, load_sap_rawdata(syn.sap_rawdata()).lines)
@@ -91,3 +91,17 @@ def test_categories(run):
     assert _row(run, "70000190")["Category"] == "Packaging"
     assert _row(run, "70000140")["Category"] == "Oil"
     assert _row(run, "70000150")["Category"] == "Paint"
+
+
+def test_dashed_macola_numbers_match_sap(run):
+    r = _row(run, "70000101")
+    assert r["Status"] == MATCH and r["SAP qty"] == 1
+
+
+def test_inactive_line_still_compared_and_noted(sap):
+    from bom_compare import macola_loader
+    cmap = dict(macola_loader.MACOLA_COLUMNS, obsolete="obsolete")
+    m = load_macola_frame(syn.macola_query_result(), column_map=cmap)
+    table = compare_layer1(m.lines, sap.lines).table
+    r = table[table["Part"] == "70000160"].iloc[0]
+    assert r["Status"] == MISSING_IN_SAP and "obsolete/inactive" in r["Note"]

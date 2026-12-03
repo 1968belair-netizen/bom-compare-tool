@@ -36,3 +36,14 @@ def test_no_false_duplicates_or_mixed_units(run):
     dup = run.anomalies[run.anomalies["Type"] == "Duplicate line in one group"]
     assert list(dup["Part"]) == ["70000122"]
     assert "Same part in different units" not in _types(run)
+
+
+def test_inactive_line_anomaly(sap):
+    import synthetic_boms as syn
+    from bom_compare import macola_loader
+    from bom_compare.report import run_comparison
+    cmap = dict(macola_loader.MACOLA_COLUMNS, obsolete="obsolete")
+    m = macola_loader.load_macola_frame(syn.macola_query_result(), column_map=cmap)
+    run = run_comparison(m, sap)
+    assert "Obsolete / inactive line (kept)" in _types(run, "70000160")
+    assert (run.all_lines["Inactive"] == "Yes").sum() == 1

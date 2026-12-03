@@ -43,7 +43,7 @@ HEADER_FILL = "1F4E78"
 ALL_LINES_COLUMNS = [
     "Source", "Line", "Input row", "Level", "Part", "Part as given", "Description",
     "Qty on line", "Qty per model", "Unit", "Phantom", "Phantom evidence", "Has components",
-    "Path", "Role in Layer 1",
+    "Path", "Inactive", "Role in Layer 1",
 ]
 
 
@@ -107,7 +107,7 @@ def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame) -> pd.DataFrame:
             r["source"], int(r["line_id"]), int(r["input_row"]), int(r["level"]), r["part"], r["part_raw"],
             r["description"], r["qty_per_parent"], r["qty_extended"], r["unit"],
             "Yes" if r["is_phantom"] else "", r["phantom_evidence"], "Yes" if r["has_children"] else "",
-            r["path"], role,
+            r["path"], "Yes" if r["is_inactive"] else "", role,
         ])
     return pd.DataFrame(rows, columns=ALL_LINES_COLUMNS)
 
