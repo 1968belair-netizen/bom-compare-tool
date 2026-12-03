@@ -31,7 +31,50 @@ Options: (a) strip leading zeros on both sides when the number is all digits aft
 
 ## B. Layer 2
 
+**B1. Do migration-mapping claims that agree with the BOMs count as matches?**
+Options: (a) no, they become "Proposed – confirm" rows that a person confirms in the Cross-reference sheet; (b) yes, apply them automatically when quantity, unit and group agree.
+**Recommended: (a)**, because the plan says nothing from the migration is trusted by default. Went with (a).
+
+**B2. Group map statuses beyond the six in the plan.**
+Groups with no counterpart need a status so every group appears exactly once. Options: (a) add "Only in Macola" and "Only in SAP" (Review); (b) fold them into "Content differs".
+**Recommended: (a)**. Went with (a).
+
+**B3. How to tell an empty phantom on a physical part (High) from an empty housing phantom (Review).**
+Options: (a) description keywords, editable lists in `groups.py` (housing words win, then physical words such as NAMEPLATE, VALVE, LABEL, PAINT, OIL, SCREW, GASKET, then assembly words such as GRP, COMPL, ASSY), with anything else "Empty phantom, not classified" (Review); (b) a user-edited classification sheet; (c) treat every empty phantom as High.
+**Recommended: (a) now, (b) later if the lists miss real cases.** Went with (a). Laptop answer (2026-12-03): 30809163 "Eccentric shaft" is a phantom wrapping one physical part (shaft 30111860, same description), empty in this order, so the model's shaft is missing: **High**. Added rule, checked before the keywords: an empty phantom whose description equals a physical (non-phantom) part's elsewhere in the same BOM is "Empty phantom on a physical part" (High) and names that part. The same rule will catch 30809143 (housing) and 30809169 (piston/rod) if their physical twins are on the order.
+
+**B4. When are two groups with different numbers "similar" (Content differs) instead of unrelated?**
+Options: (a) at least half of the larger group's part numbers are shared; (b) a stricter 75 %.
+**Recommended: (a)**, it catches the housing case from section 2.3 (all but the screw shared). Went with (a); the cut-off is `SIMILAR_MIN` in `groups.py`.
+
+**B6. Which unit changes across a phantom are High?**
+Options: (a) only when the phantom's own unit is not a count unit (EA/PC) and differs from the component's, e.g. top coat phantom 0.328 KG with paint 1 GAL; (b) every phantom/component unit difference, which would also flag every 1 PC phantom holding oil in L or paint in KG.
+**Recommended: (a)**, because a phantom counted in pieces multiplies through correctly. Went with (a). Layer 1 showing those flattened quantities as "Unit mismatch – review" needs `compare.py` (Package A/C); `groups.unit_change_lines()` gives the affected lines.
+
+**B5. Which part matches count when matching groups by contents?**
+Only exact numbers and confirmed cross-references. Suggestions and mapping proposals count from the next run, after a person confirms them. No alternative proposed; listed so it is a visible decision.
+
 ## C. Excel report and pipeline
+
+**C1. How does a report stop saying "NOT VALIDATED"?**
+Options: (a) `--validated-by "<name> <date>"` on the command line / `RunOptions.validated_by`, printed on the Summary; (b) a setting in `config.local.ini`, so every run on the laptop is marked validated; (c) never automatic: you remove the banner by hand.
+**Recommended: (a)**, because it is a deliberate act per run and records who signed off. Went with (a).
+
+**C2. SAP numbers on the sheets: as given (`000000000070000101`) or without leading zeros?**
+Plan 9.6.1 says every sheet shows the original number from each system. Options: (a) original as given; (b) zeros stripped for readability, original kept on 'All lines'.
+**Recommended: (a)**, per 9.6.1. 'Parts compared' uses the matching key (no zeros, no dashes). Went with (a).
+
+**C3. Inactive Macola lines on 'Side by side'?**
+Options: (a) left off 'Side by side', listed on 'Inactive in Macola' and 'All lines'; (b) shown greyed out on 'Side by side'.
+**Recommended: (a)**, keeps the management view to what is compared (9.6.3). Went with (a).
+
+**C4. Per-model sheet name.** The plan says "per-model sheet". The sheet is named 'Side by side' (one model per run), with the model in the title and page header, so it can be found and read back the same way every time. Recommended and went with this.
+
+**C6. Empty phantoms listed twice?** The scaffold lists every empty phantom as "Phantom with no components"; Layer 2 classifies them (physical part = High, housing/assembly = Review). Options: (a) show only the Layer 2 classification when Layer 2 runs; (b) show both. **Recommended: (a)**, one row per finding. Went with (a).
+
+**C7. Unit change across a phantom.** Applied in the report step (`report.apply_unit_changes`) using Layer 2's `groups.unit_change_lines`, so `compare.py` is unchanged: the part's Layer 1 row becomes "Unit mismatch – review" (High), both original quantities stay, the converted quantity and difference are blank, and the note says which phantom line caused it. Recommended and went with this.
+
+**C5. Sample report in the repo.** `docs/samples/sample_report_synthetic.xlsx` (fake data only) is force-added although `*.xlsx` is gitignored. Recommended: keep it as the one allowed workbook, so you can open the layout without running anything.
 
 ## D. Windows form and packaging
 

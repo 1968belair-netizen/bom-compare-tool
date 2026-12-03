@@ -1,0 +1,309 @@
+"""Part-number matching cascade (plan section 4) and the Layer 2 run.
+
+Order, each step only looks at parts the earlier steps left unmatched:
+
+1. Exact        same matching key on both sides (dashes / SAP leading zeros
+                already stripped by the loaders; numbers as given are shown).
+2. Cross-reference  confirmed rows of the user's Cross-reference sheet
+                (overrides.py). The main source of truth; grows each run.
+3. Migration mapping  claims only, never trusted. A claim backed by BOM
+                evidence (same qty/unit, and in a matched group pair when the
+                parts sit in groups) becomes "Proposed – confirm". Any other
+                claim is a "Mapping conflict" finding. Never applied silently.
+4. Suggestions  parts left over inside a matched group pair, same qty and
+                unit and/or similar description. Never auto-accepted.
+
+Only Status "Matched" (exact or confirmed cross-reference) is used by group
+matching. Proposals and suggestions go to the user, who confirms them in the
+Cross-reference sheet; they count from the next run.
+
+Every part number of either BOM appears in the result: each Macola part
+exactly once; an SAP part once, plus any mapping-conflict rows naming it.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+
+import pandas as pd
+
+from .groups import GroupResult, _shown, canonical_unit, match_groups_detailed
+from .normalize import normalize_part
+from .units import UnitMap
+
+PART_MATCH_COLUMNS = [
+    "Macola part", "SAP part", "Method", "Confidence", "Status", "Detail",
+    "Macola number as given", "SAP number as given",
+]
+
+EXACT = "Exact"
+CROSSREF = "Cross-reference"
+MAPPING = "Migration mapping"
+SUGGESTION = "Suggestion"
+
+MATCHED = "Matched"
+PROPOSED = "Proposed – confirm"
+SUGGESTED = "Suggested – confirm"
+MAPPING_CONFLICT = "Mapping conflict"
+CROSSREF_CONFLICT = "Cross-reference conflict"
+ONLY_MACOLA = "Only in Macola"
+ONLY_SAP = "Only in SAP"
+
+STATUS_ORDER = [MAPPING_CONFLICT, CROSSREF_CONFLICT, PROPOSED, SUGGESTED,
+                ONLY_MACOLA, ONLY_SAP, MATCHED]
+
+DESC_SIMILAR = 0.6  # description ratio that counts as "similar"
+DESC_MIN_WITH_QTY = 0.3  # lowest ratio suggested when qty and unit agree
+
+
+@dataclass
+class Layer2Result:
+    parts: pd.DataFrame  # PART_MATCH_COLUMNS
+    groups: pd.DataFrame  # groups.GROUP_MAP_COLUMNS
+    group_detail: GroupResult
+
+
+def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
+               unit_map: UnitMap | None = None) -> Layer2Result:
+    """Confirmed matches -> group map -> mapping claims and suggestions.
+
+    crossref: an overrides.Overrides (confirmed rows only are used), or a frame /
+    list of (macola, sap) pairs already confirmed. mapping: frame or pair list
+    from overrides.read_mapping (claims only).
+    """
+    unit_map = unit_map or UnitMap()
+    confirmed = match_parts(macola, sap, crossref=crossref, unit_map=unit_map)
+    gres = match_groups_detailed(macola, sap, confirmed, unit_map)
+    parts = match_parts(macola, sap, crossref=crossref, mapping=mapping,
+                        group_result=gres, unit_map=unit_map)
+    return Layer2Result(parts=parts, groups=gres.table, group_detail=gres)
+
+
+def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
+                group_result: GroupResult | None = None,
+                unit_map: UnitMap | None = None) -> pd.DataFrame:
+    unit_map = unit_map or UnitMap()
+    m_info, s_info = _part_info(macola, unit_map), _part_info(sap, unit_map)
+    m_left, s_left = set(m_info), set(s_info)
+    rows: list = []
+
+    def add(mk, sk, method, conf, status, detail):
+        rows.append({
+            "Macola part": mk or "", "SAP part": sk or "", "Method": method,
+            "Confidence": conf, "Status": status, "Detail": detail,
+            "Macola number as given": m_info[mk]["raw"] if mk in m_info else (mk or ""),
+            "SAP number as given": s_info[sk]["raw"] if sk in s_info else (sk or ""),
+        })
+
+    # 1. Exact.
+    for k in sorted(m_left & s_left):
+        raw_m, raw_s = m_info[k]["raw"], s_info[k]["raw"]
+        note = "" if raw_m == raw_s == k else f"Same after removing dashes / leading zeros ({raw_m} = {raw_s})."
+        add(k, k, EXACT, "High", MATCHED, note)
+    m_left -= set(s_info)
+    s_left -= set(m_info)
+
+    # 2. Cross-reference (user confirmed).
+    for mk, sk in _pairs(crossref):
+        mk, sk = _find(mk, m_info), _find(sk, s_info)
+        if not mk or not sk:
+            continue  # rows for other models
+        if mk in m_left and sk in s_left:
+            add(mk, sk, CROSSREF, "Confirmed by user", MATCHED, "")
+            m_left.discard(mk)
+            s_left.discard(sk)
+        elif (mk, sk) not in {(r["Macola part"], r["SAP part"]) for r in rows}:
+            taken = mk if mk not in m_left else sk
+            add(mk if mk in m_left else "", sk if sk in s_left else "", CROSSREF, "",
+                CROSSREF_CONFLICT,
+                f"Cross-reference says {mk} = {sk}, but {taken} is already matched; not used.")
+            m_left.discard(mk)  # the conflict row accounts for the unmatched side
+            s_left.discard(sk)
+
+    matched_m = {r["Macola part"]: r["SAP part"] for r in rows if r["Status"] == MATCHED}
+    matched_s = {v: k for k, v in matched_m.items()}
+
+    # Group membership, for mapping evidence and suggestions.
+    pair_of_m, pair_of_s, pair_list = {}, {}, []
+    if group_result is not None:
+        m_parent = _group_parents(macola, set(group_result.macola_groups))
+        s_parent = _group_parents(sap, set(group_result.sap_groups))
+        for i, (mkeys, skeys) in enumerate(group_result.pairs):
+            pair_list.append((mkeys, skeys))
+            for p, gs in m_parent.items():
+                if gs & set(mkeys):
+                    pair_of_m.setdefault(p, set()).add(i)
+            for p, gs in s_parent.items():
+                if gs & set(skeys):
+                    pair_of_s.setdefault(p, set()).add(i)
+    else:
+        m_parent, s_parent = {}, {}
+
+    # 3. Migration mapping claims.
+    for mk_raw, sk_raw in _pairs(mapping):
+        mk, sk = _find(mk_raw, m_info), _find(sk_raw, s_info)
+        if not mk:
+            continue  # claim about a part not on this Macola BOM
+        claim = f"Mapping says {m_info[mk]['raw']} → {sk_raw}."
+        if mk in matched_m:
+            if matched_m[mk] != sk:
+                add(mk, sk or str(sk_raw), MAPPING, "", MAPPING_CONFLICT,
+                    f"{claim} But {mk} is matched to {matched_m[mk]} "
+                    f"({'exact number' if matched_m[mk] == mk else 'cross-reference'}).")
+            continue
+        if not sk:
+            add(mk, str(sk_raw), MAPPING, "", MAPPING_CONFLICT, f"{claim} That part is not on this SAP BOM.")
+            m_left.discard(mk)
+            continue
+        if sk in matched_s:
+            add(mk, sk, MAPPING, "", MAPPING_CONFLICT, f"{claim} But {sk} is already matched to {matched_s[sk]}.")
+            m_left.discard(mk)
+            continue
+        if mk not in m_left or sk not in s_left:
+            add(mk, sk, MAPPING, "", MAPPING_CONFLICT, f"{claim} One of the parts is already claimed.")
+            continue
+        problems = []
+        if not _same_qty_unit(m_info[mk], s_info[sk], unit_map):
+            problems.append(f"quantity/unit differ ({_qty_text(m_info[mk])} vs {_qty_text(s_info[sk])})")
+        in_m, in_s = mk in m_parent, sk in s_parent
+        if group_result is not None and (in_m or in_s):
+            if not (pair_of_m.get(mk, set()) & pair_of_s.get(sk, set())):
+                problems.append("they are not in matching groups")
+        if problems:
+            add(mk, sk, MAPPING, "", MAPPING_CONFLICT, f"{claim} Conflicts with the BOMs: " + "; ".join(problems) + ".")
+        else:
+            add(mk, sk, MAPPING, "Medium", PROPOSED,
+                f"{claim} Same quantity and unit; confirm in the Cross-reference sheet.")
+        m_left.discard(mk)
+        s_left.discard(sk)
+
+    # 4. Suggestions inside matched group pairs.
+    if group_result is not None:
+        cands = []
+        for i, (mkeys, skeys) in enumerate(pair_list):
+            ms = [p for p in m_left if i in pair_of_m.get(p, ())]
+            ss = [p for p in s_left if i in pair_of_s.get(p, ())]
+            for mk in ms:
+                for sk in ss:
+                    score = _suggest_score(m_info[mk], s_info[sk], unit_map)
+                    if score:
+                        cands.append((-score[0], mk, sk, score[1], score[2], mkeys, skeys))
+        for _neg, mk, sk, conf, why, mkeys, skeys in sorted(cands):
+            if mk in m_left and sk in s_left:
+                where = f"group {'; '.join(mkeys)} ↔ {'; '.join(skeys)}"
+                add(mk, sk, SUGGESTION, conf, SUGGESTED, f"Same position in {where}; {why}.")
+                m_left.discard(mk)
+                s_left.discard(sk)
+
+    # 5. Leftovers.
+    for mk in sorted(m_left):
+        add(mk, "", "", "", ONLY_MACOLA, "")
+    for sk in sorted(s_left):
+        add("", sk, "", "", ONLY_SAP, "")
+
+    table = pd.DataFrame(rows, columns=PART_MATCH_COLUMNS)
+    table["_o"] = table["Status"].map(STATUS_ORDER.index)
+    return (table.sort_values(["_o", "Macola part", "SAP part"], kind="stable")
+            .drop(columns="_o").reset_index(drop=True))
+
+
+# --- helpers ---------------------------------------------------------------
+
+def _part_info(lines: pd.DataFrame, unit_map: UnitMap) -> dict:
+    """key -> raw number, description, total extended qty per canonical unit."""
+    out: dict = {}
+    for r in lines.itertuples(index=False):
+        d = out.setdefault(r.part, {"raw": str(_shown(r)), "desc": "", "qty": Counter()})
+        if not d["desc"] and r.description:
+            d["desc"] = str(r.description)
+        if not bool(getattr(r, "is_inactive", False)):
+            d["qty"][canonical_unit(r.unit, unit_map)] += float(r.qty_extended or 0.0)
+    return out
+
+
+def _group_parents(lines: pd.DataFrame, group_keys: set) -> dict:
+    """part -> set of group keys of every group ancestor of any of its lines."""
+    by_id = {int(r.line_id): r for r in lines.itertuples(index=False)}
+    out: dict = {}
+    for r in lines.itertuples(index=False):
+        pid = r.parent_line_id
+        while pid is not None and not pd.isna(pid):
+            parent = by_id[int(pid)]
+            if parent.part in group_keys:
+                out.setdefault(r.part, set()).add(parent.part)
+            pid = parent.parent_line_id
+    return out
+
+
+def _pairs(source) -> list:
+    """(macola, sap) pairs from None, a list of pairs, or a frame (first two columns)."""
+    if source is None:
+        return []
+    if hasattr(source, "confirmed_crossref"):  # overrides.Overrides: confirmed rows only
+        source = source.confirmed_crossref()
+    if isinstance(source, pd.DataFrame):
+        if source.empty:
+            return []
+        source = list(zip(source.iloc[:, 0], source.iloc[:, 1]))
+    out = []
+    for m, s in source:
+        m, s = _text(m), _text(s)
+        if m and s:
+            out.append((m, s))
+    return out
+
+
+def _text(v) -> str:
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ""
+    return normalize_part(v)
+
+
+def _find(value: str, info: dict) -> str:
+    """Matching key in info for a user-typed number (dashes / leading zeros tolerated)."""
+    for cand in (normalize_part(value),
+                 normalize_part(value, strip_dashes=True),
+                 normalize_part(value, strip_dashes=True, strip_leading_zeros=True)):
+        if cand in info:
+            return cand
+    return ""
+
+
+def _same_qty_unit(a: dict, b: dict, unit_map: UnitMap) -> bool:
+    qa, qb = a["qty"], b["qty"]
+    if set(qa) != set(qb):
+        return False
+    return all(abs(qa[u] - qb[u]) <= 1e-9 * max(1.0, abs(qa[u])) for u in qa)
+
+
+def _qty_text(info: dict) -> str:
+    return " + ".join(f"{q:g} {u}" for u, q in info["qty"].items()) or "0"
+
+
+_WORDS = re.compile(r"[A-Z0-9]+")
+
+
+def desc_similarity(a: str, b: str) -> float:
+    """0..1, case/punctuation-insensitive, word order ignored."""
+    wa = " ".join(sorted(_WORDS.findall(str(a or "").upper())))
+    wb = " ".join(sorted(_WORDS.findall(str(b or "").upper())))
+    if not wa or not wb:
+        return 0.0
+    return SequenceMatcher(None, wa, wb).ratio()
+
+
+def _suggest_score(m: dict, s: dict, unit_map: UnitMap):
+    """(score, confidence, reason) or None."""
+    same = _same_qty_unit(m, s, unit_map)
+    sim = desc_similarity(m["desc"], s["desc"])
+    desc = f"description {sim:.0%} similar ('{m['desc']}' / '{s['desc']}')"
+    if same and sim >= DESC_SIMILAR:
+        return 2 + sim, "High", "same quantity and unit; " + desc
+    if same and sim >= DESC_MIN_WITH_QTY:
+        return 1 + sim, "Medium", "same quantity and unit; " + desc
+    if sim >= DESC_SIMILAR:
+        return sim, "Low", f"quantity/unit differ ({_qty_text(m)} vs {_qty_text(s)}); " + desc
+    return None
