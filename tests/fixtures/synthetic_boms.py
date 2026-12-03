@@ -1,9 +1,8 @@
 """Synthetic BOMs: FAKE part numbers, structure copied from the real exports.
 
 No real BITZER data. Part numbers 7xxxxxxx and descriptions are invented.
-SAP: production-order RawData layout (37 columns). Only the columns the loader
-uses are confirmed from the real file; the other headers are illustrative
-until checked against the real export on the laptop.
+SAP: production-order export with the 37 real RawData headers
+(sap_rawdata_headers.txt) and the real phantom-linking layout, plus a RawHeader sheet.
 Macola: shaped like sql/macola_bom_explosion.sql (real column aliases, plan 9.6),
 with item numbers stored WITH dashes as Macola does.
 
@@ -32,6 +31,7 @@ Edge cases covered (plan sections 2, 4, 9):
 from __future__ import annotations
 
 import datetime as _dt
+from pathlib import Path
 
 import pandas as pd
 
@@ -41,30 +41,30 @@ SAP_PLANT = "9999"
 SAP_ORDER = "90000001"
 SAP_FILE_NAME = f"{MACOLA_MODEL}_BoM_{SAP_MATERIAL[-9:]}_{SAP_PLANT}_20261203.xlsx"
 
+_HEADERS_FILE = Path(__file__).resolve().parent / "sap_rawdata_headers.txt"
+# The 37 real RawData headers, in order (headers only; checked on the laptop 2026-12-03).
 SAP_RAWDATA_HEADERS = [
-    "Order", "Material", "Material Description", "Plant", "Storage Location",
-    "Requirement Date", "Requirement Quantity", "Base Unit of Measure", "Quantity withdrawn",
-    "Item number of reservation", "Reservation", "BOM Item", "Item Category", "Phantom item",
-    "Order level", "Order path", "Backflush", "Bulk Material", "Change Number",
-    "Operation/Activity", "Sequence", "Batch", "Movement Type", "Deletion Indicator",
-    "Final Issue", "Missing part", "Committed quantity", "Confirmed quantity",
-    "Shortfall quantity", "Material Group", "MRP Controller", "Order Type",
-    "Production Supervisor", "Special Stock", "Unit of Entry", "Quantity in Unit of Entry",
-    "Item Text",
+    line.strip() for line in _HEADERS_FILE.read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.startswith("#")
 ]
 assert len(SAP_RAWDATA_HEADERS) == 37
 
+# Real phantom-linking layout (sap_loader docstring): a phantom row carries
+# Order level 1 and Order path P; its components follow it with the SAME level
+# and path. Direct order components have both blank. The real export pads them
+# with a space (" 1"). The nested phantom (rivet set) is level 2 under path 6:
+# not seen in the real export yet, it exercises the loader's fallback.
 # (material, description, qty, unit, phantom, order level, order path, BOM item)
 _SAP_ROWS = [
-    ("000000000070800100", "Housing TST-100 complete", "1", "PC", "X", "", "1", "0010"),
-    ("000000000070000101", "Housing casting TST-100", "1", "PC", "", "1", "1", "0010"),
-    ("000000000070000102", "Piston/rod assy", "4", "PC", "", "1", "1", "0020"),
-    ("000000000070000107", "Screw M8x16-10.9", "8", "PC", "", "1", "1", "0030"),
+    ("000000000070800100", "Housing TST-100 complete", "1", "PC", "X", " 1", " 1", "0010"),
+    ("000000000070000101", "Housing casting TST-100", "1", "PC", "", " 1", " 1", "0010"),
+    ("000000000070000102", "Piston/rod assy", "4", "PC", "", " 1", " 1", "0020"),
+    ("000000000070000107", "Screw M8x16-10.9", "8", "PC", "", " 1", " 1", "0030"),
     ("000000000070000110", "Cylinder head TST", "2", "PC", "", "", "", "0020"),
-    ("000000000070800120", "Terminal box group", "1", "PC", "X", "", "2", "0030"),
-    ("000000000070000121", "Terminal stud", "6", "PC", "", "1", "2", "0010"),
-    ("000000000070000122", "Washer terminal", "4", "PC", "", "1", "2", "0020"),
-    ("000000000070000123", "Label warning", "1", "PC", "", "1", "2", "0030"),
+    ("000000000070800120", "Terminal box group", "1", "PC", "X", " 1", " 2", "0030"),
+    ("000000000070000121", "Terminal stud", "6", "PC", "", " 1", " 2", "0010"),
+    ("000000000070000122", "Washer terminal", "4", "PC", "", " 1", " 2", "0020"),
+    ("000000000070000123", "Label warning", "1", "PC", "", " 1", " 2", "0030"),
     ("000000000070000130", "Motor TST", "1", "PC", "", "", "", "0040"),
     ("000000000070000140", "Oil POE synthetic", "2,6", "L", "", "", "", "0050"),
     ("000000000070000150", "Paint top coat", "0.4", "KG", "", "", "", "0060"),
@@ -72,32 +72,54 @@ _SAP_ROWS = [
     ("000000000070000170", "Valve service", "3", "PC", "", "", "", "0070"),
     ("000000000070000180", "Bracket", "1", "PC", "", "", "", "0080"),
     ("000000000070000195", "Filter", "1", "PC", "", "", "", "0090"),
-    ("000000000070800200", "Housing TST-100 D34", "1", "PC", "X", "", "3", "0100"),
-    ("000000000070800300", "Housing TST-200", "1", "PC", "X", "", "4", "0110"),
-    ("000000000070000301", "Piston TST-200", "4", "PC", "", "1", "4", "0010"),
-    ("000000000070800310", "Housing TST-300", "1", "PC", "X", "", "5", "0120"),
-    ("000000000070000311", "Piston TST-300", "4", "PC", "", "1", "5", "0010"),
-    ("000000000070800400", "Nameplate group", "1", "PC", "X", "", "6", "0130"),
-    ("000000000070000401", "Nameplate", "1", "PC", "", "1", "6", "0010"),
-    ("000000000070800410", "Rivet set", "1", "PC", "X", "1", "6", "0020"),
-    ("000000000070000411", "Rivet", "4", "PC", "", "2", "6", "0010"),
+    ("000000000070800200", "Housing TST-100 D34", "1", "PC", "X", " 1", " 3", "0100"),
+    ("000000000070800300", "Housing TST-200", "1", "PC", "X", " 1", " 4", "0110"),
+    ("000000000070000301", "Piston TST-200", "4", "PC", "", " 1", " 4", "0010"),
+    ("000000000070800310", "Housing TST-300", "1", "PC", "X", " 1", " 5", "0120"),
+    ("000000000070000311", "Piston TST-300", "4", "PC", "", " 1", " 5", "0010"),
+    ("000000000070800400", "Nameplate group", "1", "PC", "X", " 1", " 6", "0130"),
+    ("000000000070000401", "Nameplate", "1", "PC", "", " 1", " 6", "0010"),
+    ("000000000070800410", "Rivet set", "1", "PC", "X", " 2", " 6", "0020"),
+    ("000000000070000411", "Rivet", "4", "PC", "", " 2", " 6", "0010"),
 ]
 
 
 def sap_rawdata() -> pd.DataFrame:
+    """RawData sheet with the 37 real headers; columns the tool doesn't read are filled plausibly."""
     rows = []
     for i, (mat, desc, qty, unit, ph, lvl, path, bom_item) in enumerate(_SAP_ROWS, start=1):
         row = {h: "" for h in SAP_RAWDATA_HEADERS}
         row.update({
-            "Order": SAP_ORDER, "Material": mat, "Material Description": desc, "Plant": SAP_PLANT,
-            "Storage Location": "S001", "Requirement Date": "2026-12-03", "Requirement Quantity": qty,
-            "Base Unit of Measure": unit, "Quantity withdrawn": "0",
-            "Item number of reservation": str(i), "Reservation": "0099999999", "BOM Item": bom_item,
-            "Item Category": "L", "Phantom item": ph, "Order level": lvl, "Order path": path,
-            "Backflush": "X", "Order Type": "ZP01", "Unit of Entry": unit, "Quantity in Unit of Entry": qty,
+            "BOM Item": bom_item, "Material": mat, "Material Description": desc,
+            "Requirement Quantity": qty, "Base Unit of Measure": unit, "Item Category": "L",
+            "Activity": "0010", "Plant": SAP_PLANT, "Storage Location": "S001", "Backflush": "X",
+            "Phantom item": ph, "Confirmed Quantity": "0", "Quantity withdrawn": "0",
+            "Requirements date": "2026-12-03", "Item number of reservation": str(i),
+            "Order level": lvl, "Order path": path, "Reservation/Purc.req": "0099999999",
         })
         rows.append(row)
     return pd.DataFrame(rows, columns=SAP_RAWDATA_HEADERS)
+
+
+def sap_rawheader() -> pd.DataFrame:
+    """RawHeader sheet: label in column B, value in column C (real layout, fake values)."""
+    return pd.DataFrame([
+        ["", "Order:", SAP_ORDER],
+        ["", "Order Type:", "ZP01"],
+        ["", "Plant:", SAP_PLANT],
+        ["", "Material:", f"{SAP_MATERIAL} TST-100 FAKE MODEL,TEXT"],
+        ["", "Quantity:", "                 1 PC"],
+        ["", "Basic Finish Date:", "2026-12-03"],
+    ])
+
+
+def write_sap_file(path) -> Path:
+    """Write a synthetic SAP export (RawHeader + RawData sheets) to `path`."""
+    path = Path(path)
+    with pd.ExcelWriter(path) as w:
+        sap_rawheader().to_excel(w, sheet_name="RawHeader", index=False, header=False)
+        sap_rawdata().to_excel(w, sheet_name="RawData", index=False)
+    return path
 
 
 # The as-of date the synthetic Macola query "ran" for.
