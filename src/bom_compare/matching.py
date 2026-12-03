@@ -67,16 +67,17 @@ class Layer2Result:
 
 
 def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
-               unit_map: UnitMap | None = None) -> Layer2Result:
+               unit_map: UnitMap | None = None, sap_all_lines: pd.DataFrame | None = None) -> Layer2Result:
     """Confirmed matches -> group map -> mapping claims and suggestions.
 
     crossref: an overrides.Overrides (confirmed rows only are used), or a frame /
     list of (macola, sap) pairs already confirmed. mapping: frame or pair list
-    from overrides.read_mapping (claims only).
+    from overrides.read_mapping (claims only). sap_all_lines: every SAP line (sap may leave out
+    other-model phantoms), searched for physical twins of empty phantoms.
     """
     unit_map = unit_map or UnitMap()
     confirmed = match_parts(macola, sap, crossref=crossref, unit_map=unit_map)
-    gres = match_groups_detailed(macola, sap, confirmed, unit_map)
+    gres = match_groups_detailed(macola, sap, confirmed, unit_map, sap_all_lines=sap_all_lines)
     parts = match_parts(macola, sap, crossref=crossref, mapping=mapping,
                         group_result=gres, unit_map=unit_map)
     return Layer2Result(parts=parts, groups=gres.table, group_detail=gres)

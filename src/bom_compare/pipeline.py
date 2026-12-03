@@ -267,14 +267,14 @@ def _layer2(macola, sap, previous_report, unit_map, equivalences=()) -> Layer2Ou
     if matching is None or groups is None:
         return out
     if hasattr(matching, "run_layer2"):
-        res = matching.run_layer2(macola.lines, sap_l2, crossref=ov if _has_rows(ov, "crossref") else None,
-                                  unit_map=unit_map)
+        res = _call(matching.run_layer2, macola.lines, sap_l2,
+                    crossref=ov if _has_rows(ov, "crossref") else None, unit_map=unit_map, sap_all_lines=sap.lines)
         out.part_matches, out.group_map = res.parts, res.groups
     else:
         out.part_matches = matching.match_parts(macola.lines, sap_l2)
         out.group_map = groups.match_groups(macola.lines, sap_l2, out.part_matches)
     if hasattr(groups, "group_anomalies"):
-        out.anomalies = groups.group_anomalies(macola.lines, sap_l2, unit_map)
+        out.anomalies = _call(groups.group_anomalies, macola.lines, sap_l2, unit_map, sap_all_lines=sap.lines)
     if hasattr(groups, "unit_change_lines"):
         out.unit_changes = {(lines["source"].iloc[0], int(lid)): detail
                             for lines in (macola.lines, sap_l2) if not lines.empty

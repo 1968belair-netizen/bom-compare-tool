@@ -12,8 +12,26 @@ def test_phantom_with_no_components(run):
     assert "Phantom with no components" in _types(run, "70800200")
 
 
-def test_qty_zero(run):
-    assert "Quantity 0" in _types(run, "70000160")  # inactive lines still get anomaly checks
+def test_qty_zero_skips_inactive_lines(run):
+    # laptop rerun 2026-12-03: inactive Macola lines are listed once as inactive, not flagged again
+    assert _types(run, "70000160") == {"Obsolete / inactive line (kept)"}
+    from bom_compare.anomalies import zero_qty
+    from bom_compare.macola_loader import load_macola_frame
+    df = syn.macola_query_result()
+    df.loc[df["component"] == "70000180", "qty_per_parent"] = 0  # an active line with qty 0
+    assert [a["part"] for a in zero_qty(load_macola_frame(df).lines)] == ["70000180"]
+
+
+def test_inactive_lines_skip_signal_and_repeat_checks():
+    from bom_compare.anomalies import phantom_signals_disagree, repeated_group_types
+    from bom_compare.macola_loader import load_macola_frame
+    df = syn.macola_query_result()
+    # 70000110 (GRP only, signals disagree) made obsolete: no longer flagged
+    df.loc[df["component"] == "70000110", "activity_fg"] = "O"
+    lines = load_macola_frame(df).lines
+    assert {a["part"] for a in phantom_signals_disagree(lines)} == {"70000120"}
+    # two GRP kits at level 1, one inactive: not a repeated group type
+    assert not [a for a in repeated_group_types(lines) if "KIT" in a["detail"]]
 
 
 def test_replaced_by(run):
@@ -52,9 +70,26 @@ def test_phantom_signals_disagree(run):
 
 
 def test_repeated_housings(run):
+    # other-model housings (70800300, 70800310, 70800500) are left out (laptop rerun 2026-12-03)
     a = run.anomalies[run.anomalies["Type"] == "Same group type repeated"]
     assert len(a) == 1
-    assert a.iloc[0]["Source"] == "SAP" and "5 phantoms" in a.iloc[0]["Detail"]
+    assert a.iloc[0]["Source"] == "SAP"
+    assert a.iloc[0]["Detail"] == "2 phantoms starting 'HOUSING' at level 1: 70800100, 70800200"
+
+
+def test_housing_parts_and_cover_are_not_housings():
+    import pandas as pd
+    from bom_compare.anomalies import _group_word, repeated_group_types
+    assert _group_word("Housing 4HTEU-20L") == _group_word("Housing TST-100 D34") == "HOUSING"
+    assert _group_word("GRP,HSG,4HTE-15") == "HSG"
+    assert _group_word("Housing parts") == "HOUSING PARTS" and _group_word("Housing cover") == "HOUSING COVER"
+    lines = pd.DataFrame({
+        "source": "SAP", "line_id": [1, 2, 3, 4, 5], "part": ["1", "2", "3", "4", "5"], "level": 1,
+        "description": ["Housing 4HTE-15", "Housing parts", "Housing cover", "Housing 4HTEU-20L", "Housing 4HTE-15 D34"],
+        "is_phantom": True, "is_inactive": False, "path": ["1", "2", "3", "4", "5"],
+    })
+    found = repeated_group_types(lines, other_model_ids={4})
+    assert [a["detail"] for a in found] == ["2 phantoms starting 'HOUSING' at level 1: 1, 5"]
 
 
 def test_group_vs_single_part(run):
