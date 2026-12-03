@@ -51,6 +51,7 @@ from itertools import combinations
 
 import pandas as pd
 
+from . import order_issues
 from .units import KIND_EQUIVALENT, UnitMap
 
 MATCH = "Match"
@@ -392,6 +393,64 @@ def match_groups_detailed(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
     table = (table.sort_values(["_o", "Macola number", "SAP number"], kind="stable")
              .drop(columns="_o").reset_index(drop=True))
     return GroupResult(table=table, pairs=pairs, macola_groups=m_groups, sap_groups=s_groups)
+
+
+# --- other-model phantoms (order issue) -------------------------------------
+
+OTHER_MODEL_MATCH = order_issues.OTHER_MODEL_MATCH
+
+
+def other_model_group_matches(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame, phantoms: list,
+                              part_matches: pd.DataFrame | None = None,
+                              unit_map: UnitMap | None = None) -> tuple[list, list]:
+    """Group map rows and findings for other-model phantoms whose contents match a Macola group.
+
+    jacob 2026-12-03: other-model phantoms are not compared, but Layer 2 still matches their
+    contents. E.g. SAP "Housing 4HTEU-20L" holding everything of Macola GRP,HSG,4HTE-15 except
+    the screw. The closest Macola group sharing at least SIMILAR_MIN of the parts is reported.
+    phantoms: order_issues.OtherModelPhantom (line_id, number, description, model).
+    """
+    if not phantoms or macola_lines.empty or sap_lines.empty:
+        return [], []
+    unit_map = unit_map or UnitMap()
+    # Exact numbers on both sides count too: the phantom's parts were kept out of part matching.
+    to_sap = {p: p for p in set(macola_lines["part"]) & set(sap_lines["part"])}
+    to_sap.update(confirmed_part_map(part_matches, macola_lines, sap_lines) if part_matches is not None else {})
+    m_groups = {k: g for k, g in build_groups(macola_lines, unit_map, to_sap).items() if g.contents}
+    s_all = sap_lines.reset_index(drop=True)
+    by_id = {int(r.line_id): r for r in s_all.itertuples(index=False)}
+    children: dict = {}
+    for r in s_all.itertuples(index=False):
+        if r.parent_line_id is not None and not pd.isna(r.parent_line_id):
+            children.setdefault(int(r.parent_line_id), []).append(int(r.line_id))
+    rows, found = [], []
+    for p in phantoms:
+        if p.line_id not in by_id:
+            continue
+        contents, skipped = _contents(p.line_id, by_id, children, unit_map, None)
+        if not contents:
+            continue
+        s = Group("SAP", p.part, p.number, p.description, _type(by_id[p.line_id]), contents, 1, skipped)
+        ranked = sorted((-similarity(g.contents, contents), k) for k, g in m_groups.items())
+        if not ranked or -ranked[0][0] < SIMILAR_MIN:
+            continue
+        sim, mk = -ranked[0][0], ranked[0][1]
+        if sim < SIMILAR_MIN:
+            continue
+        m = m_groups[mk]
+        same = m.contents == contents
+        detail = (f"SAP phantom for model {p.model} (order issue, not compared). "
+                  + (f"Contents identical to Macola group {m.number} ({_n_parts(m)})." if same
+                     else f"{sim:.0%} of parts shared with Macola group {m.number}. " + _diff(m, s)))
+        row = _row([m], [s], OTHER_MODEL_MATCH, detail)
+        row["Severity"] = REVIEW
+        rows.append(row)
+        found.append({
+            "source": "SAP", "type": OTHER_MODEL_MATCH, "severity": REVIEW, "part": p.part,
+            "description": p.description, "line_id": p.line_id,
+            "detail": f"Matches Macola group {m.number} '{m.description}'. {detail}",
+        })
+    return rows, found
 
 
 # --- building groups -------------------------------------------------------

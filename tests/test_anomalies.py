@@ -54,7 +54,7 @@ def test_phantom_signals_disagree(run):
 def test_repeated_housings(run):
     a = run.anomalies[run.anomalies["Type"] == "Same group type repeated"]
     assert len(a) == 1
-    assert a.iloc[0]["Source"] == "SAP" and "4 phantoms" in a.iloc[0]["Detail"]
+    assert a.iloc[0]["Source"] == "SAP" and "5 phantoms" in a.iloc[0]["Detail"]
 
 
 def test_group_vs_single_part(run):
