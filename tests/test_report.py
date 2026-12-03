@@ -26,8 +26,8 @@ def test_drop_is_detected(run, macola, sap):
         check_no_drops(macola, sap, run.all_lines, side)
 
 
-def test_run_info_lists_placeholder_warning(run):
-    assert any(k == "WARNING" and "PLACEHOLDER" in v for k, v in run.run_info)
+def test_no_macola_warnings_on_clean_synthetic_query(run):
+    assert not any(k == "WARNING" and "Macola" in v for k, v in run.run_info)
 
 
 def test_workbook_layout(run, tmp_path):
