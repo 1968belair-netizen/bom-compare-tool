@@ -15,6 +15,10 @@ _2026-12-03, cloud thread. Synthetic data only._
 - `report.py`: the no-drop check uses `compare.layer1_leaf_ids()` (active leaves) instead of all leaves.
 - `tests/test_report.py`: the placeholder-warning test became "no Macola warnings on a clean query".
 
+## After PR #7 merged
+- A3 answered (laptop): compare on the BOM line unit (`mfg_uom`); new line-table column `item_unit`; anomaly "Line unit differs from item unit".
+- SAP fixture alignment to the 37 real headers + real linking rule + RawHeader sheet is done locally, waiting for the laptop's SAP loader PR #5 to merge, then it goes on this branch.
+
 ## Next
 - When the laptop's SAP loader fix merges: align `tests/fixtures/synthetic_boms.py` SAP rows to the 37 real headers (`tests/fixtures/sap_rawdata_headers.txt`) and the real phantom-linking rule.
 - Laptop: try `python -c "from bom_compare.macola_sql import search_models; print(search_models('4HTE'))"` with config.local.ini filled in; then `load_model('4HTE-15-2NU-0K')` and compare with the printed report.
