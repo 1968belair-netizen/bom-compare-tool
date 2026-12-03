@@ -25,11 +25,19 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, help="Folder for the self-test report and log.")
     args = p.parse_args(argv)
 
+    from bom_compare import __version__
+
+    from .appfiles import log, log_startup, setup_logging
+
+    setup_logging()
+    log_startup(__version__)
+
     if args.self_test:
         from .selftest import run_self_test
 
-        ok, log = run_self_test(args.out)
-        _print("\n".join(log))
+        ok, lines = run_self_test(args.out)
+        _print("\n".join(lines))
+        log.info("Self-test %s", "PASSED" if ok else "FAILED")
         return 0 if ok else 1
 
     from .form import launch
