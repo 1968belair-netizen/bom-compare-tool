@@ -46,7 +46,9 @@ class Overrides:
     def confirmed_crossref(self) -> list:
         """(Macola part, SAP part) pairs a person confirmed."""
         c = self.crossref
-        ok = c[c["Confirmed"].map(lambda v: to_text(v).upper() in _YES)]
+        if c.empty:
+            return []
+        ok = c[c["Confirmed"].map(lambda v: to_text(v).upper() in _YES).astype(bool)]
         return [(m, s) for m, s in zip(ok["Macola part"], ok["SAP part"]) if m and s]
 
     def frames(self) -> dict:
@@ -112,7 +114,7 @@ def _read_crossref(frame, problems) -> pd.DataFrame:
         if conf in _YES and (not r["Macola part"] or not r["SAP part"]):
             problems.append(f"Cross-reference row {i + 2}: confirmed but a part number is blank; row not used.")
             c.at[i, "Confirmed"] = ""
-    dup = c[c["Confirmed"].str.upper().isin(_YES)]
+    dup = c[c["Confirmed"].str.upper().isin(_YES).astype(bool)] if not c.empty else c
     for col in ("Macola part", "SAP part"):
         keys = dup[col].map(lambda v: normalize_part(v, strip_dashes=True))
         for k in sorted(set(keys[keys.duplicated()])):
