@@ -97,3 +97,54 @@ def test_reads_xlsx_as_text(tmp_path):
     s = load_sap_file(path)
     assert len(s.lines) == 25
     assert s.header["file_model"] == syn.MACOLA_MODEL
+
+
+# --- Real export layout (checked 2026-12-03 on the laptop, fake numbers here) ---
+# The phantom row itself has Order level 1 and Order path P; its components
+# follow it with the SAME level 1 and path P. Direct components have both blank.
+def _real_layout_frame():
+    df = syn.sap_rawdata().iloc[0:0].copy()
+    rows = [
+        # material, phantom, level, path, qty, unit
+        ("70000901", "", "", "", "1", "PC"),        # direct component
+        ("70809100", "X", " 1", " 1", "1", "PC"),  # empty phantom
+        ("70809200", "X", " 1", " 2", "1", "PC"),  # phantom with 2 components
+        ("70000921", "", " 1", " 2", "4", "PC"),
+        ("70000922", "", " 1", " 2", "2", "PC"),
+        ("70809300", "X", " 1", " 3", "2.6", "L"),  # phantom with a unit other than PC
+        ("70000931", "", " 1", " 3", "2.6", "L"),
+    ]
+    for m, ph, lvl, path, qty, unit in rows:
+        df.loc[len(df), ["Material", "Phantom item", "Order level", "Order path",
+                         "Requirement Quantity", "Base Unit of Measure"]] = [m, ph, lvl, path, qty, unit]
+    return df.fillna("")
+
+
+def test_real_layout_links_components_to_same_level_and_path():
+    s = load_sap_rawdata(_real_layout_frame())
+    assert s.anomalies == []
+    assert len(s.lines) == 7
+    assert _line(s, "70000921")["path"] == "70809200 > 70000921"
+    assert _line(s, "70000931")["path"] == "70809300 > 70000931"
+    assert _line(s, "70809200")["level"] == 1 and _line(s, "70000921")["level"] == 2
+    assert _line(s, "70000901")["level"] == 1
+    assert not _line(s, "70809100")["has_children"]
+    assert _line(s, "70809200")["has_children"]
+
+
+def test_order_header_read_from_rawheader(tmp_path):
+    path = tmp_path / syn.SAP_FILE_NAME
+    header = pd.DataFrame([
+        ["S", "Order:", "90000001"], ["S", "Order Type:", "ZP01"], ["S", "Plant:", "9999"],
+        ["S", "Material:", "000000000700099999 FAKE MODEL,TEXT"],
+        ["S", "Quantity:", "                 2 PC"], ["S", "Basic Finish Date:", "2030-01-01"],
+    ])
+    with pd.ExcelWriter(path) as w:
+        _real_layout_frame().to_excel(w, sheet_name="RawData", index=False)
+        header.to_excel(w, sheet_name="RawHeader", index=False, header=False)
+    s = load_sap_file(path)
+    assert s.header["order"] == "90000001"
+    assert s.header["material"] == "700099999"
+    assert s.header["material_description"] == "FAKE MODEL,TEXT"
+    assert s.header["order_qty_header"] == 2 and s.header["order_unit"] == "PC"
+    assert _line(s, "70000921")["qty_extended"] == 2  # 4 for the order / 2 compressors
