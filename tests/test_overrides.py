@@ -113,3 +113,14 @@ def test_read_mapping(tmp_path):
     pd.DataFrame({"A": ["71"], "B": ["81"]}).to_excel(p2, index=False)
     frame, problems = read_mapping(p2)
     assert frame.values.tolist() == [["71", "81"]] and problems
+
+
+def test_empty_crossref_is_fine(tmp_path):
+    assert Overrides().confirmed_crossref() == []
+    ov = Overrides()
+    ov.crossref = pd.DataFrame(columns=CROSSREF_COLUMNS)
+    write_overrides(tmp_path / "empty.xlsx", ov)
+    back = read_previous(tmp_path / "empty.xlsx")
+    assert back.confirmed_crossref() == [] and back.problems == []
+    res = run_layer2(l2.macola_lines(), l2.sap_lines(), crossref=back)
+    assert not res.parts.empty
