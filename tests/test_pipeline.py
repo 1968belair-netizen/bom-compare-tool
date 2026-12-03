@@ -140,3 +140,28 @@ def test_file_open_in_excel(files, tmp_path, monkeypatch):
 def test_parse_date():
     assert parse_date("12/03/2026") == dt.date(2026, 12, 3)
     assert parse_date(dt.datetime(2026, 12, 3, 9)) == dt.date(2026, 12, 3)
+
+
+def _sap_with_header_qty(path, qty: int):
+    header = pd.DataFrame([["S", "Order:", "90000001"], ["S", "Quantity:", f"   {qty} PC"]])
+    with pd.ExcelWriter(path) as w:
+        syn.sap_rawdata().to_excel(w, sheet_name="RawData", index=False)
+        header.to_excel(w, sheet_name="RawHeader", index=False, header=False)
+
+
+def test_order_qty_from_rawheader_by_default(files, tmp_path):
+    _sap_with_header_qty(files[0], 2)
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    info = dict(res.run.run_info)
+    assert info["SAP order quantity used"].startswith("2") and "RawHeader" in info["SAP order quantity used"]
+
+
+def test_order_qty_given_overrides_rawheader(files, tmp_path):
+    _sap_with_header_qty(files[0], 2)
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx", order_qty=1))
+    assert dict(res.run.run_info)["SAP order quantity used"] == "1 (given by the user)"
+
+
+def test_order_qty_default_one_without_rawheader(files, tmp_path):
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    assert dict(res.run.run_info)["SAP order quantity used"].startswith("1")

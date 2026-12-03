@@ -32,7 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--as-of", metavar="YYYY-MM-DD", help="Macola as-of date (default: today)")
     p.add_argument("--previous", "--crossref", "--unit-map", dest="previous", type=Path, metavar="REPORT",
                    help="An earlier report whose Cross-reference, Overrides and Unit map sheets you edited")
-    p.add_argument("--order-qty", type=float, default=1.0, help="SAP order quantity (default 1)")
+    p.add_argument("--order-qty", type=float, default=None,
+                   help="SAP order quantity (default: read from the export's RawHeader sheet, else 1)")
     p.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE,
                    help="Converted-unit tolerance, 0.02 = 2%% (default)")
     p.add_argument("--validated-by", default="",
