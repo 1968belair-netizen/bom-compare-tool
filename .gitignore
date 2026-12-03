@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- BOM Comparison Tool: keep real data, settings and output out of the repo ----
+local/
+discovery/
+output/
+*.xlsx
+*.xls
+*.csv
+config.local.*
+# Synthetic test fixtures are allowed (they hold fake data only)
+!tests/fixtures/
+!tests/fixtures/**
