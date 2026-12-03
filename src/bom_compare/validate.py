@@ -43,6 +43,10 @@ def _load_macola(args):
     return load_macola_frame(_read_table(args.macola), model=args.model)
 
 
+def _qty(args) -> dict:
+    return {} if args.order_qty is None else {"order_qty": args.order_qty}
+
+
 def _parse_date(text):
     return _dt.date.fromisoformat(text) if text else None
 
@@ -61,14 +65,14 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("sap-load", help="SAP loader vs RawData")
     s.add_argument("--sap", required=True, type=Path)
-    s.add_argument("--order-qty", type=float, default=1.0)
+    s.add_argument("--order-qty", type=float, help="Order quantity (default: from RawHeader, else 1)")
 
     r = sub.add_parser("report", help="No-silent-drops check on a written report")
     r.add_argument("--report", required=True, type=Path, help="Report workbook written by bom_compare")
     r.add_argument("--macola", required=True, type=Path)
     r.add_argument("--model", default="")
     r.add_argument("--sap", required=True, type=Path)
-    r.add_argument("--order-qty", type=float, default=1.0)
+    r.add_argument("--order-qty", type=float, help="Order quantity (default: from RawHeader, else 1)")
 
     for sp in (m, s, r):
         sp.add_argument("--out", type=Path, help="Result workbook (default output/validation_<tool>_<time>.xlsx)")
@@ -84,14 +88,14 @@ def main(argv=None) -> int:
     elif args.tool == "sap-load":
         from .sap_loader import load_sap_file, read_rawdata
 
-        bom = load_sap_file(args.sap, order_qty=args.order_qty)
-        results = [v.check_sap_load(read_rawdata(args.sap), bom, order_qty=args.order_qty)]
+        bom = load_sap_file(args.sap, **_qty(args))
+        results = [v.check_sap_load(read_rawdata(args.sap), bom)]
     else:
         from .macola_loader import load_macola_frame
         from .sap_loader import load_sap_file
 
         macola = load_macola_frame(_read_table(args.macola), model=args.model)
-        sap = load_sap_file(args.sap, order_qty=args.order_qty)
+        sap = load_sap_file(args.sap, **_qty(args))
         results = [v.check_workbook_lines(args.report, macola, sap)]
 
     out = args.out or Path("output") / f"validation_{args.tool}_{_dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"

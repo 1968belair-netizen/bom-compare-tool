@@ -293,12 +293,18 @@ def expected_sap_parents(raw: pd.DataFrame, columns: dict) -> list:
     return parents
 
 
-def check_sap_load(raw: pd.DataFrame, bom, order_qty: float = 1.0, columns: dict | None = None) -> CheckResult:
-    """SAP loader output (SapBom) vs the RawData frame it was loaded from."""
+def check_sap_load(raw: pd.DataFrame, bom, order_qty: float | None = None, columns: dict | None = None) -> CheckResult:
+    """SAP loader output (SapBom) vs the RawData frame it was loaded from.
+
+    order_qty defaults to the quantity the loader used (bom.header['order_qty']).
+    """
     from .sap_loader import SAP_COLUMNS  # header names only; the rule below is independent
 
     columns = columns or SAP_COLUMNS
+    if order_qty is None:
+        order_qty = float(bom.header.get("order_qty") or 1.0)
     res = CheckResult("SAP load accuracy (loader vs RawData)")
+    res.add("Order quantity", None, f"{order_qty:g}")
     lines = bom.lines.sort_values("line_id").reset_index(drop=True)
     res.add("Row count", len(raw) == len(lines) == bom.raw_row_count,
             f"RawData {len(raw)} rows, loaded {len(lines)} lines, loader counted {bom.raw_row_count}")

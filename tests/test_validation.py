@@ -223,6 +223,7 @@ def test_sap_check_order_qty():
     bom = load_sap_rawdata(frame, order_qty=2)
     res = v.check_sap_load(frame, bom, order_qty=2)
     assert "Qty per order unit" not in set(res.table["Check"])
+    assert "Qty per order unit" not in set(v.check_sap_load(frame, bom).table["Check"])
     assert "Qty per order unit" in set(v.check_sap_load(frame, bom, order_qty=1).table["Check"])
 
 
