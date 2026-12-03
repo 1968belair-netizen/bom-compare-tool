@@ -4,7 +4,9 @@ name: build-windows
 # never on the laptop. No config.local.ini inside: users copy theirs next to BOMCompare.exe.
 # Takes the SOP screenshots, builds, checks the folder (asInvoker, no UPX, version info,
 # README/SOP/images/logo, no config), runs the exe once with --self-test on synthetic data on the
-# runner, and uploads the zip as artifact BOMCompare-windows. A v* tag on main marks a release.
+# runner, and uploads the zip as artifact BOMCompare-windows. Release: the first green build on main
+# with a new bom_compare.__version__ (or a pushed v<version> tag) publishes GitHub Release v<version>
+# with BOMCompare_<version>.zip attached, marked Latest. Bumping __version__ is the release decision.
 
 on:
   push:
@@ -41,32 +43,42 @@ jobs:
           Get-Content "dist\BOMCompare\bomcompare_log.txt"
           # Ship a clean folder: no log from the smoke test
           Remove-Item "dist\BOMCompare\bomcompare_log.txt*" -Force
-      - name: Zip app folder
+      - name: Zip app folder (and decide whether this run publishes a release)
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ver = python -c "import sys; sys.path.insert(0, 'src'); import bom_compare; print(bom_compare.__version__)"
+          $tag = "v$ver"
           $sha = "${{ github.sha }}".Substring(0, 7)
+          $release = "no"
           if ("${{ github.ref_type }}" -eq "tag") {
-            $tagver = "${{ github.ref_name }}".TrimStart("v")
-            if ($tagver -ne $ver) { throw "Tag ${{ github.ref_name }} does not match bom_compare.__version__ $ver" }
-            $name = "BOMCompare_$ver.zip"
-          } else {
-            $name = "BOMCompare_v${ver}_$sha.zip"
+            if ("${{ github.ref_name }}" -ne $tag) { throw "Tag ${{ github.ref_name }} does not match bom_compare.__version__ $ver" }
+            $release = "yes"
+          } elseif ("${{ github.ref }}" -eq "refs/heads/main" -and "${{ github.event_name }}" -ne "pull_request") {
+            # Releases are versioned: the first green build on main with a new __version__ publishes it.
+            gh release view $tag --repo "${{ github.repository }}" *> $null
+            if ($LASTEXITCODE -ne 0) { $release = "yes" } else { Write-Host "Release $tag already exists: no new release" }
+            $global:LASTEXITCODE = 0
           }
+          if ($release -eq "yes") { $name = "BOMCompare_$ver.zip" } else { $name = "BOMCompare_v${ver}_$sha.zip" }
           Compress-Archive -Path "dist\BOMCompare" -DestinationPath $name
           "ZIP=$name" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE=$release" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "zip=$name release=$release"
       - uses: actions/upload-artifact@v4
         with:
           name: BOMCompare-windows
           path: ${{ env.ZIP }}
           retention-days: 90
-      - name: Publish GitHub Release (v* tags only)
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+      - name: Publish GitHub Release (new version on main, or a v* tag)
+        if: env.RELEASE == 'yes'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $notes = @"
           BOMCompare $tag - Macola vs SAP BOM check (read-only).
 
@@ -77,4 +89,4 @@ jobs:
 
           Instructions with pictures: SOP_BOMCompare.html in the folder. Built by GitHub Actions run ${{ github.run_id }}.
           "@
-          gh release create $tag $env:ZIP --repo "${{ github.repository }}" --title "BOMCompare $tag" --notes $notes --latest --verify-tag
+          gh release create $tag $env:ZIP --repo "${{ github.repository }}" --title "BOMCompare $tag" --notes $notes --latest --target "${{ github.sha }}"
