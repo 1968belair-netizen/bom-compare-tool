@@ -326,7 +326,6 @@ def test_attach_progress_only_when_supported():
 
 
 def test_pipeline_errors_shown_plainly():
-    class PipelineError(RuntimeError):
-        pass
+    from bom_compare.pipeline import PipelineError
 
     assert controller.friendly_error(PipelineError("Close the report in Excel.")) == "Close the report in Excel."
