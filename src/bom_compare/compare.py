@@ -1,8 +1,9 @@
 """Layer 1 comparison (Phase 4): parts flattened through phantoms and subassemblies.
 
-Every leaf line (a line with no components under it) of each BOM is summed per
-part number and unit (extended quantity per one top model), then the two sides
-are compared:
+Only ACTIVE lines are compared (plan 9.6.3). Every active leaf line (an active
+line with no active components under it) of each BOM is summed per match key
+(normalize.match_key) and unit (extended quantity per one top model), then the
+two sides are compared:
 
     Match                   same unit (or EA/PC) and same quantity
     Converted match         converted via the Unit map, within tolerance (flagged)
@@ -10,10 +11,18 @@ are compared:
     Qty differs             quantities differ (after conversion if one applied)
     Missing in SAP          part only in Macola
     Missing in Macola       part only in SAP
+    Inactive in Macola      part in SAP, but every Macola line with it is inactive
+                            (obsolete, out of date on the as-of date, or under an
+                            inactive parent): a finding (plan 9.6.3)
 
 A phantom with no components is a leaf, so it is compared like a part and
-also listed as an anomaly. Non-leaf lines are not compared here (Layer 2) but
-still appear in the 'All lines' sheet, so nothing is dropped.
+also listed as an anomaly. Non-leaf and inactive lines are not compared here
+(groups: Layer 2; inactive: the "Inactive in Macola" sheet) but stay in the
+line table, so nothing is dropped. `layer1_leaf_ids()` says which lines Layer 1
+must account for; the no-drop check uses it.
+
+"Part" is the match key. "Macola number" / "SAP number" show each system's
+number as given (Macola with dashes, SAP with leading zeros).
 """
 
 from __future__ import annotations
@@ -31,8 +40,9 @@ UNIT_MISMATCH = "Unit mismatch – review"
 QTY_DIFFERS = "Qty differs"
 MISSING_IN_SAP = "Missing in SAP"
 MISSING_IN_MACOLA = "Missing in Macola"
+INACTIVE_IN_MACOLA = "Inactive in Macola"
 
-STATUS_ORDER = [MISSING_IN_SAP, MISSING_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]
+STATUS_ORDER = [MISSING_IN_SAP, MISSING_IN_MACOLA, INACTIVE_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]
 SEVERITY = {
     MATCH: "",
     CONVERTED_MATCH: "Review",
@@ -40,12 +50,15 @@ SEVERITY = {
     QTY_DIFFERS: "High",
     MISSING_IN_SAP: "High",
     MISSING_IN_MACOLA: "High",
+    INACTIVE_IN_MACOLA: "High",
 }
 
 LAYER1_COLUMNS = [
     "Status",
     "Severity",
     "Part",
+    "Macola number",
+    "SAP number",
     "Category",
     "Macola description",
     "Macola qty",
@@ -60,6 +73,7 @@ LAYER1_COLUMNS = [
     "SAP paths",
     "Macola lines",
     "SAP lines",
+    "Macola inactive lines",
 ]
 
 
@@ -69,15 +83,31 @@ class Layer1Result:
     leaf_counts: dict = field(default_factory=dict)
 
 
+def layer1_leaves(lines: pd.DataFrame) -> pd.DataFrame:
+    """Active lines with no active line under them: what Layer 1 compares."""
+    active = lines[~lines["is_inactive"].astype(bool)]
+    active_parents = set(active["parent_line_id"].dropna().astype(int))
+    return active[~active["line_id"].astype(int).isin(active_parents)]
+
+
+def layer1_leaf_ids(lines: pd.DataFrame) -> set:
+    """Line ids Layer 1 must list exactly once (for the no-drop check)."""
+    return set(layer1_leaves(lines)["line_id"].astype(int))
+
+
+def _numbers(values) -> str:
+    """Distinct original numbers in input order, joined."""
+    return ", ".join(dict.fromkeys(str(v) for v in values if str(v)))
+
+
 def _side(lines: pd.DataFrame) -> dict:
-    """part -> {'units': {unit: qty}, 'desc', 'paths', 'line_ids'} over leaf lines."""
-    leaves = lines[~lines["has_children"]]
+    """part -> {'units': {unit: qty}, 'desc', 'paths', 'line_ids', 'numbers'} over Layer 1 leaves."""
     out: dict = {}
-    for _, r in leaves.iterrows():
+    for _, r in layer1_leaves(lines).iterrows():
         d = out.setdefault(
-            r["part"], {"units": {}, "desc": r["description"], "paths": [], "line_ids": [], "inactive": 0}
+            r["part"], {"units": {}, "desc": r["description"], "paths": [], "line_ids": [], "numbers": []}
         )
-        d["inactive"] += bool(r["is_inactive"])
+        d["numbers"].append(r["part_original"])
         d["units"][r["unit"]] = d["units"].get(r["unit"], 0.0) + float(r["qty_extended"])
         d["paths"].append(r["path"])
         d["line_ids"].append(int(r["line_id"]))
@@ -96,11 +126,21 @@ def _fmt_units(units: dict) -> tuple:
 def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | None = None) -> Layer1Result:
     unit_map = unit_map or UnitMap()
     m_side, s_side = _side(macola), _side(sap)
+    m_inactive = macola[macola["is_inactive"].astype(bool)]
     rows = []
     for part in sorted(set(m_side) | set(s_side)):
         m, s = m_side.get(part), s_side.get(part)
         row = {c: "" for c in LAYER1_COLUMNS}
         row["Part"] = part
+        inactive = m_inactive[m_inactive["part"] == part]
+        if m:
+            row["Macola number"] = _numbers(m["numbers"])
+        elif len(inactive):
+            row["Macola number"] = _numbers(inactive["part_original"])
+        if s:
+            row["SAP number"] = _numbers(s["numbers"])
+        if len(inactive):
+            row["Macola inactive lines"] = ", ".join(map(str, inactive["line_id"].astype(int)))
         if m:
             row["Macola qty"], row["Macola unit"] = _fmt_units(m["units"])
             row["Macola description"] = m["desc"]
@@ -115,17 +155,21 @@ def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | 
 
         if m and not s:
             row["Status"] = MISSING_IN_SAP
+        elif s and not m and len(inactive):
+            row["Status"] = INACTIVE_IN_MACOLA
+            reasons = _numbers(inactive["inactive_reason"])
+            row["Macola description"] = inactive.iloc[0]["description"]
+            row["Note"] = f"In SAP, but inactive in Macola: {reasons}."
         elif s and not m:
             row["Status"] = MISSING_IN_MACOLA
         else:
             _judge(row, m["units"], s["units"], unit_map)
         if s and not m and any(sap.loc[sap["line_id"].isin(s["line_ids"]), "is_phantom"]):
             row["Note"] = (row["Note"] + " " if row["Note"] else "") + "SAP phantom with no components."
-        for side_name, d in (("Macola", m), ("SAP", s)):
-            if d and d["inactive"]:
-                row["Note"] = (row["Note"] + " " if row["Note"] else "") + (
-                    f"{d['inactive']} of {len(d['line_ids'])} {side_name} line(s) marked obsolete/inactive."
-                )
+        if m and len(inactive):
+            row["Note"] = (row["Note"] + " " if row["Note"] else "") + (
+                f"{len(inactive)} more Macola line(s) inactive, not compared."
+            )
         row["Severity"] = SEVERITY[row["Status"]]
         rows.append(row)
 
@@ -133,8 +177,9 @@ def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | 
     table["_o"] = table["Status"].map(STATUS_ORDER.index)
     table = table.sort_values(["_o", "Part"], kind="stable").drop(columns="_o").reset_index(drop=True)
     counts = {
-        "Macola leaf lines": int((~macola["has_children"]).sum()),
-        "SAP leaf lines": int((~sap["has_children"]).sum()),
+        "Macola leaf lines": len(layer1_leaf_ids(macola)),
+        "SAP leaf lines": len(layer1_leaf_ids(sap)),
+        "Macola inactive lines": int(macola["is_inactive"].astype(bool).sum()),
     }
     return Layer1Result(table=table, leaf_counts=counts)
 

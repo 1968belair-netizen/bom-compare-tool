@@ -4,8 +4,8 @@ No real BITZER data. Part numbers 7xxxxxxx and descriptions are invented.
 SAP: production-order RawData layout (37 columns). Only the columns the loader
 uses are confirmed from the real file; the other headers are illustrative
 until checked against the real export on the laptop.
-Macola: shaped like the draft multilevel SQL explosion (STEP 6), with
-PLACEHOLDER column names (see bom_compare.macola_loader.MACOLA_COLUMNS).
+Macola: shaped like sql/macola_bom_explosion.sql (real column aliases, plan 9.6),
+with item numbers stored WITH dashes as Macola does.
 
 Edge cases covered (plan sections 2, 4, 9):
 - phantom with no components (SAP 70800200)
@@ -22,11 +22,16 @@ Edge cases covered (plan sections 2, 4, 9):
 - nested phantom in SAP (70800410 inside 70800400)
 - qty differs (valve 70000170: 2 vs 3)
 - Macola item numbers with dashes (700001-01 etc.), matched to SAP after stripping
-- make/buy + stocked + obsolete columns (names are placeholders; only used with a
-  custom column map until discovery confirms them)
+- plan 9.6 cases: phantom rule + 'GRP' agree (70000100), GRP only (70000110),
+  rule only (70000120), stocked subassembly (70000102); obsolete flag (70000160);
+  inactive group and the line under it (70000165 > 70000166); not yet effective
+  (70000175); same component active twice with different start dates (70000122);
+  date-switched replacement where SAP still has the ended part (70000195 -> 70000196)
 """
 
 from __future__ import annotations
+
+import datetime as _dt
 
 import pandas as pd
 
@@ -95,69 +100,111 @@ def sap_rawdata() -> pd.DataFrame:
     return pd.DataFrame(rows, columns=SAP_RAWDATA_HEADERS)
 
 
-# (level, component, desc_1, desc_2, qty per parent, unit)
+# The as-of date the synthetic Macola query "ran" for.
+AS_OF = _dt.date(2026, 12, 3)
+
+# (level, component as stored in Macola, desc_1, desc_2, qty per parent, unit, extra)
+# extra: pur_or_mfg / stocked_fg / prod_cat / activity_fg / effectivity_dt / obsolete_dt
+_M_N_GRP = {"pur_or_mfg": "M", "stocked_fg": "N", "prod_cat": "099"}
 _MACOLA_TREE = [
-    (1, "70000100", "GRP,HSG,TST-100,AIR", "", 1, "EA"),
-    (2, "700001-01", "HOUSING", "TST-100", 1, "EA"),
-    (2, "70000102", "ASSY,PSTN/ROD", "", 4, "EA"),
-    (3, "700001-03", "PISTON", "", 1, "EA"),
-    (3, "70000104", "ROD,CONNECTING", "", 1, "EA"),
-    (3, "70000105", "WASHER,THRUST", "", 1, "EA"),
-    (2, "70000106", "SCREW,M8X16-10.9", "", 8, "EA"),
-    (1, "70000110", "GRP,CYL HEAD", "", 2, "EA"),
-    (2, "70000111", "CYLINDER HEAD", "", 1, "EA"),
-    (2, "70000112", "GASKET,CYL HEAD", "", 1, "EA"),
-    (1, "70000120", "GRP,TERMINAL BOX", "", 1, "EA"),
-    (2, "70000121", "TERMINAL STUD", "", 6, "EA"),
-    (2, "70000122", "WASHER,TERMINAL", "", 2, "EA"),
-    (2, "70000122", "WASHER,TERMINAL", "", 2, "EA"),
-    (2, "70000123", "LABEL,WARNING", "", 1, "EA"),
-    (1, "700001-30", "MOTOR", "", 1, "EA"),
-    (1, "70000140", "OIL,POE", "", 0.7, "GA"),
-    (1, "70000150", "PAINT,TOP COAT", "", 0.1, "GA"),
-    (1, "70000155", "PAINT,HARDENER", "", 0.05, "GA"),
-    (1, "70000160", "SEAL,OBSOLETE", "", 0, "EA"),
-    (1, "70000161", "REPLACED BY 700001-62-2K", "", 0.085, "GA"),
-    (1, "700001-70", "VALVE,SERVICE", "", 2, "EA"),
-    (1, "70000180", "BRACKET", "", 1, "EA"),
-    (1, "70000190", "BOX,PACKAGING", "", 1, "EA"),
-    (1, "70000195", "FILTER", "", 1, "EA"),
+    (1, "70000100", "GRP,HSG,TST-100,AIR", "", 1, "EA", _M_N_GRP),             # rule + GRP: both
+    (2, "700001-01", "HOUSING", "TST-100", 1, "EA", {}),
+    (2, "70000102", "ASSY,PSTN/ROD", "", 4, "EA", {"pur_or_mfg": "M"}),         # stocked subassembly
+    (3, "700001-03", "PISTON", "", 1, "EA", {}),
+    (3, "70000104", "ROD,CONNECTING", "", 1, "EA", {}),
+    (3, "70000105", "WASHER,THRUST", "", 1, "EA", {}),
+    (2, "70000106", "SCREW,M8X16-10.9", "", 8, "EA", {}),
+    (1, "70000110", "GRP,CYL HEAD", "", 2, "EA", {"pur_or_mfg": "M", "prod_cat": "099"}),  # GRP only
+    (2, "70000111", "CYLINDER HEAD", "", 1, "EA", {}),
+    (2, "70000112", "GASKET,CYL HEAD", "", 1, "EA", {}),
+    (1, "70000120", "TERMINAL BOX,COMPLETE", "", 1, "EA", {"pur_or_mfg": "M", "stocked_fg": "N"}),  # rule only
+    (2, "70000121", "TERMINAL STUD", "", 6, "EA", {}),
+    # same component twice under one parent, both active on AS_OF: overlapping dates
+    (2, "70000122", "WASHER,TERMINAL", "", 2, "EA", {"effectivity_dt": "2024-01-15"}),
+    (2, "70000122", "WASHER,TERMINAL", "", 2, "EA", {"effectivity_dt": "2025-06-01"}),
+    (2, "70000123", "LABEL,WARNING", "", 1, "EA", {}),
+    (1, "700001-30", "MOTOR", "", 1, "EA", {}),
+    (1, "70000140", "OIL,POE", "", 0.7, "GA", {}),
+    (1, "70000150", "PAINT,TOP COAT", "", 0.1, "GA", {}),
+    (1, "70000155", "PAINT,HARDENER", "", 0.05, "GA", {}),
+    (1, "70000160", "SEAL,OBSOLETE", "", 0, "EA", {"activity_fg": "O"}),       # obsolete flag
+    (1, "70000161", "REPLACED BY 700001-62-2K", "", 0.085, "GA", {}),
+    (1, "70000165", "GRP,OLD BRACKET KIT", "", 1, "EA", dict(_M_N_GRP, activity_fg="O")),
+    (2, "70000166", "BRACKET,OLD", "", 2, "EA", {}),                           # under inactive parent
+    (1, "700001-70", "VALVE,SERVICE", "", 2, "EA", {}),
+    (1, "70000175", "VALVE,NEXT YEAR", "", 1, "EA", {"effectivity_dt": "2099-01-01"}),  # not yet effective
+    (1, "70000180", "BRACKET", "", 1, "EA", {}),
+    (1, "70000190", "BOX,PACKAGING", "", 1, "EA", {}),
+    # date-switched replacement: old filter ended, new one started; SAP still has the old one
+    (1, "70000195", "FILTER", "", 1, "EA", {"obsolete_dt": "2026-06-01"}),
+    (1, "70000196", "FILTER,NEW", "", 1, "EA", {"effectivity_dt": "2026-06-01"}),
+]
+
+MACOLA_COLUMNS_SQL = [
+    "lvl", "sort_key", "path", "parent", "seq_no", "component", "desc_1", "desc_2",
+    "qty_per_parent", "qty_extended", "line_uom", "item_uom", "activity_fg", "effectivity_dt",
+    "obsolete_dt", "active_path", "active_same_component", "as_of", "backflush_fg", "bulk_issue_fg",
+    "scrap_factor", "prod_cat", "pur_or_mfg", "stocked_fg", "controlled_fg", "item_activity_cd",
+    "has_children", "missing_item_master", "line_id",
 ]
 
 
-_MANUFACTURED = {"70000100", "70000110", "70000120", "70000102"}
+def _d(text):
+    return _dt.datetime.fromisoformat(text) if text else None
 
 
-def macola_query_result() -> pd.DataFrame:
-    """Shaped like the STEP 6 explosion: lvl, path, parent, component, ... (PLACEHOLDER names)."""
-    rows, stack = [], {0: (MACOLA_MODEL, "", 1.0)}
-    for lvl, comp, d1, d2, qty, unit in _MACOLA_TREE:
-        parent, parent_path, parent_ext = stack[lvl - 1]
+def macola_query_result(as_of: _dt.date = AS_OF) -> pd.DataFrame:
+    """Shaped like sql/macola_bom_explosion.sql output (same aliases, same order).
+
+    active_path / active_same_component / qty_extended are computed the way
+    the SQL does, so the loader's own checks can be compared with them.
+    """
+    as_of_dt = _dt.datetime.combine(as_of, _dt.time())
+    rows, stack = [], {0: (MACOLA_MODEL, "", "", 1.0, 1)}
+    seq_counter: dict = {}
+    for lvl, comp, d1, d2, qty, unit, extra in _MACOLA_TREE:
+        parent, parent_path, parent_key, parent_ext, parent_active = stack[lvl - 1]
+        seq = seq_counter[parent_key] = seq_counter.get(parent_key, 0) + 10
+        key = f"{parent_key}.{seq:05d}" if parent_key else f"{seq:05d}"
         path = f"{parent_path} > {comp}" if parent_path else comp
         ext = parent_ext * qty
+        eff, obs = _d(extra.get("effectivity_dt")), _d(extra.get("obsolete_dt"))
+        flag = extra.get("activity_fg", "A")
+        active = int(parent_active == 1 and flag == "A" and (eff is None or eff <= as_of_dt)
+                     and (obs is None or obs > as_of_dt))
         rows.append({
-            "lvl": str(lvl), "path": path, "parent": parent, "component": comp,
-            "desc_1": d1, "desc_2": d2, "qty_per_parent": str(qty), "qty_extended": f"{ext:g}",
-            "uom": unit,
-            # Placeholder item-master columns (see MACOLA_COLUMNS: not mapped by default)
-            "make_buy": "M" if comp in _MANUFACTURED else "P",
-            "stocked": "N" if comp in _MANUFACTURED else "Y",
-            "obsolete": "Y" if comp == "70000160" else "N",
+            "lvl": lvl, "sort_key": key, "path": path, "parent": parent, "seq_no": seq,
+            "component": comp, "desc_1": d1, "desc_2": d2, "qty_per_parent": qty,
+            "qty_extended": round(ext, 6), "line_uom": unit, "item_uom": unit, "activity_fg": flag,
+            "effectivity_dt": eff, "obsolete_dt": obs, "active_path": active,
+            "active_same_component": None, "as_of": as_of_dt, "backflush_fg": "Y", "bulk_issue_fg": "N",
+            "scrap_factor": 0.0, "prod_cat": extra.get("prod_cat", "100"),
+            "pur_or_mfg": extra.get("pur_or_mfg", "P"), "stocked_fg": extra.get("stocked_fg", "Y"),
+            "controlled_fg": "N", "item_activity_cd": "A", "has_children": 0, "missing_item_master": 0,
+            "line_id": 1000 + len(rows),
         })
-        stack[lvl] = (comp, path, ext)
-    return pd.DataFrame(rows)
+        stack[lvl] = (comp, path, key, ext, active)
+    frame = pd.DataFrame(rows, columns=MACOLA_COLUMNS_SQL)
+    parents = set(frame["parent"])
+    frame["has_children"] = frame["component"].isin(parents).astype(int)
+    parent_key = frame["sort_key"].str.rsplit(".", n=1).str[0].where(frame["lvl"] > 1, "")
+    frame["active_same_component"] = (
+        frame.groupby([frame["lvl"], parent_key, frame["component"]])["active_path"].transform("sum")
+    )
+    return frame
 
 
 # Expected Layer 1 status per part, used by the tests.
 EXPECTED_STATUS = {
     "70000101": "Match", "70000121": "Match", "70000122": "Match", "70000123": "Match",
-    "70000130": "Match", "70000180": "Match", "70000195": "Match",
+    "70000130": "Match", "70000180": "Match",
     "70000140": "Converted match", "70000155": "Converted match",
     "70000150": "Unit mismatch – review",
     "70000170": "Qty differs",
+    "70000195": "Inactive in Macola",
     "70000103": "Missing in SAP", "70000104": "Missing in SAP", "70000105": "Missing in SAP",
     "70000106": "Missing in SAP", "70000111": "Missing in SAP", "70000112": "Missing in SAP",
-    "70000160": "Missing in SAP", "70000161": "Missing in SAP", "70000190": "Missing in SAP",
+    "70000161": "Missing in SAP", "70000190": "Missing in SAP", "70000196": "Missing in SAP",
     "70000102": "Missing in Macola", "70000107": "Missing in Macola", "70000110": "Missing in Macola",
     "70800200": "Missing in Macola", "70000301": "Missing in Macola", "70000311": "Missing in Macola",
     "70000401": "Missing in Macola", "70000411": "Missing in Macola",
