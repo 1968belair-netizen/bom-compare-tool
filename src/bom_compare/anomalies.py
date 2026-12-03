@@ -9,7 +9,7 @@ import re
 
 import pandas as pd
 
-from .model import SIGNALS_DISAGREE
+from .model import SIGNALS_DISAGREE, match_key_collisions
 
 ANOMALY_COLUMNS = ["Source", "Type", "Part", "Description", "Line", "Detail"]
 
@@ -25,6 +25,7 @@ def find_anomalies(lines: pd.DataFrame) -> list[dict]:
     out += repeated_group_types(lines)
     out += mixed_units(lines)
     out += line_unit_differs(lines)
+    out += key_collisions(lines)
     return out
 
 
@@ -171,3 +172,18 @@ def line_unit_differs(lines: pd.DataFrame) -> list[dict]:
     return [_a(r, "Line unit differs from item unit",
                f"BOM line unit {r['unit']} (compared), item master unit {r['item_unit']}")
             for _, r in rows.iterrows()]
+
+
+def key_collisions(lines: pd.DataFrame) -> list[dict]:
+    """Two different original numbers in one system give the same match key (decision A1).
+
+    They are NOT merged: each is compared under its own original number. One
+    entry per system and key.
+    """
+    out = []
+    hit = match_key_collisions(lines)
+    for (_, key), g in hit.groupby(["source", "_key"], sort=False):
+        numbers = ", ".join(dict.fromkeys(g["part_original"]))
+        out.append(_a(g.iloc[0], "Match key collision",
+                      f"{numbers} all match as {key}; kept apart, each compared under its own number"))
+    return out
