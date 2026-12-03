@@ -293,3 +293,39 @@ def test_group_map_pairs_groups_on_side_by_side(macola, sap):
     row = r.tree[r.tree["Macola number"] == "70000100"].iloc[0]
     assert row["SAP number"].lstrip("0") == "70800100"
     assert row["Status"] == "Group: Same contents, different number"
+
+
+# --- Main findings (laptop rerun after PR #30, 2026-12-03) ------------------------------
+
+def _findings_run(macola, sap, anomalies=(), rows=()):
+    r = run_comparison(macola, sap)
+    extra = rp.anomaly_frame(list(anomalies))
+    r.anomalies = pd.concat([r.anomalies, extra], ignore_index=True)
+    return {label: (sev, n, ex) for label, sev, n, ex in rp.main_findings(r)}, r
+
+
+def test_main_findings_each_empty_phantom_in_one_theme(macola, sap):
+    from bom_compare import groups as G
+    found, _ = _findings_run(macola, sap, [
+        {"source": "SAP", "type": G.EMPTY_PHYSICAL, "severity": "High", "part": "30807159", "line_id": 1},
+        {"source": "SAP", "type": G.EMPTY_OTHER, "part": "30807159", "line_id": 2},
+        {"source": "SAP", "type": G.EMPTY_ASSEMBLY, "part": "30809143", "line_id": 3},
+        {"source": "SAP", "type": rp.order_issues.OTHER_MODEL_MATCH, "part": "30807236",
+         "description": "Housing 4HTEU-20L", "line_id": 4},
+    ])
+    own = found["This model's own phantoms empty in SAP"]
+    assert own[1] == 1 and own[2] == "30809143"  # not 30807159, and no other-model housings here
+    shares = found["   Shares its parts: other-model housings holding this model's group contents"]
+    assert shares[1] == 1 and "30807236 (Housing 4HTEU-20L)" in shares[2]
+    physical = found["Empty phantoms on physical parts"]
+    assert physical[1] == 1 and physical[2].startswith("30807159")  # count = the anomaly list
+
+
+def test_main_findings_unit_problems_counted_once(macola, sap):
+    from bom_compare import groups as G
+    found, r = _findings_run(macola, sap, [
+        {"source": "SAP", "type": G.UNIT_CHANGE, "severity": "High", "part": "70000150", "line_id": 1}])
+    label = "Unit problems (units that can't be converted, unit change across a phantom)"
+    assert found[label][1] == 1 and found[label][2] == "70000150"  # mismatch row + unit change: one part
+    labels = [x[0] for x in rp.main_findings(r)]
+    assert labels.index(label) == labels.index([x for x in labels if x.startswith("Packaging")][0]) + 5

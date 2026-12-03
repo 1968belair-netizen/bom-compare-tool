@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 
 PACKAGING = "Packaging"
-# Boxes, skids, bags and packaging / shipping labels (jacob, 2026-12-03). A terminal box is not packaging.
-_PACKAGING = re.compile(r"PACKAG|PCKG|\bPKG\b|CRATE|PALLET|CARTON|\bSKID|\bBAGS?\b|\bBOX\b(?!\s*,?\s*TERM)")
-_SHIPPING_LABEL = re.compile(r"SHIP|PACKAG|\bBOX\b|\bSKID|CARTON|CRATE")
+# Boxes, skids, bags and packaging / shipping labels (jacob, 2026-12-03). Product labels, terminal boxes
+# and gaskets for boxes are not packaging (laptop rerun 2026-12-03: 372145-01 gaskets, 378017-01 label).
+_PACKAGING_WORDS = re.compile(r"PACKAG|PCKG|\bPKG\b|CRATE|PALLET|CARTON|\bSKIDS?\b|\bBAGS?\b")
+_SHIPPING_LABEL = re.compile(r"SHIP|PACKAG|PCKG|\bPKG\b|CARTON|CRATE|PALLET|\bSKID")
 
 # First matching rule wins. Keywords are matched against the upper-cased description.
 CATEGORY_RULES = [
@@ -24,15 +25,15 @@ def categorize(description: str, part_type: str = "") -> str:
     text = (description or "").upper()
     if part_type == PACKAGING:
         return PACKAGING
-    if part_type.startswith("Label") and _SHIPPING_LABEL.search(text):
-        return PACKAGING
+    if part_type.startswith("Label"):
+        return PACKAGING if _SHIPPING_LABEL.search(text) else "Label"
     if part_type in ("Terminal box", "Terminal / lug", "Cable", "Electrical kit", "Connector / bridge"):
         return "Electrical"
-    if part_type.startswith("Label"):
-        return "Label"
-    if "TERMINAL" not in text and "ELECTR" not in text and _PACKAGING.search(text):
-        return PACKAGING
+    if not part_type and _PACKAGING_WORDS.search(text):
+        return PACKAGING  # type unknown: packaging words only (a bare 'BOX' is read by the part type)
     for name, words in CATEGORY_RULES:
+        if name == PACKAGING:
+            continue
         if any(w in text for w in words):
             return name
     return ""
