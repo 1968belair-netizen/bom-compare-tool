@@ -200,3 +200,28 @@ Choices made by Claude, open to change: the seeds are kept inline in `seeds.py` 
 ## Empty-phantom pair note (laptop rerun, 2026-12-03)
 - The note on "Empty phantoms on physical parts" said "9 of them shown on 'Parts compared'" under a count of 8. The 9 counted every empty-phantom pair row, including phantoms in the "own phantoms empty" theme (for example a piston phantom paired with 302700-43).
 - Each theme's note now counts only its own phantoms: "N of these M paired on 'Parts compared' with a Macola part (one row each, status 'In SAP only as an empty phantom')".
+
+## Macola server name in the repo; zero-setup for coworkers (jacob, 2026-12-03)
+**Decision (jacob):** the Macola server name and database may be in the code. The repo is private and the
+connection uses Windows authentication, so no credentials exist. Passwords, credentials and real BOM
+exports/reports still never go in the repo. This replaces the earlier rule that server names stay out of the repo.
+
+Built from it (v0.9.1):
+- **Built-in defaults** in `macola_sql.py`: server `BITZERSQL`, database `010`, Windows authentication,
+  read-only (`ApplicationIntent=ReadOnly`, pyodbc `readonly=True`, SELECT only). No settings file is needed.
+- **Settings order:** `config.local.ini` next to `BOMCompare.exe` or in the repository folder (optional
+  override, for example if the server ever changes; only the keys it sets are overridden) → built-in defaults.
+  The banner and Run info show "Settings: built-in" or "Settings: config.local.ini". The current folder is
+  no longer searched. `config.example.ini` stays only as an example of the optional override.
+- **ODBC driver:** no setting needed. The newest installed driver from `pyodbc.drivers()` is used:
+  ODBC Driver 18, 17, 13 for SQL Server (any "ODBC Driver N for SQL Server", highest N), then the
+  "SQL Server" driver that ships with Windows. A driver named in `config.local.ini` is used if installed.
+  With Driver 18, `Encrypt=yes;TrustServerCertificate=yes` is added so it connects to the internal server
+  (Driver 18 checks certificates by default). Run info shows the driver used.
+- **Red banner in plain language:** can't reach the server (BITZER network/VPN); no read access to
+  database 010 ("Ask IT to give your Windows login read access to Macola database 010"); no SQL Server driver
+  found. The same sentences appear when a live search or run fails.
+- **Coworker setup** (README_BOMCompare.txt, SOP): download the zip, save to Documents, Unblock, Extract All,
+  double-click BOMCompare.exe, green = ready / red = follow the message. The override is mentioned only in a
+  short "For Jacob / IT" section.
+- Supersedes D1 above: the app no longer needs `config.local.ini` at all; when present it is read next to the exe.

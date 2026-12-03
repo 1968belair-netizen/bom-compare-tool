@@ -12,7 +12,6 @@ BOMCompare\
   README_BOMCompare.txt
   SOP_BOMCompare.html
   images\
-  config.local.ini        (you copy it in; never in the zip)
   bomcompare_log.txt      (created when it runs)
   bomcompare_crash.txt    (only after an unexpected error)
 ```
@@ -24,7 +23,8 @@ BOMCompare\
 3. Right-click the zip > **Extract All...** > **Extract**.
 4. Open the extracted **BOMCompare** folder and double-click **BOMCompare.exe**.
 5. If Windows shows **Windows protected your PC**: click **More info**, then **Run anyway** (accepted by IT).
-6. Check the bar at the top: **green** = connected to Macola as your Windows user; **red** = not connected, with the reason.
+6. Check the bar at the top: **green** = ready (connected to Macola as your Windows user); **red** = follow
+   the message on it (not on the BITZER network/VPN, no read access to database 010, or no SQL Server driver).
 7. Step-by-step use with pictures: open `SOP_BOMCompare.html` in the same folder.
 8. Problems: send the last 30 lines of `bomcompare_log.txt` (and `bomcompare_crash.txt` if it exists) to Jacob.
 
@@ -35,8 +35,9 @@ Updating: close BOMCompare, delete the old BOMCompare folder, repeat steps 1 to 
 
 Download from the repository's **Releases** page, the one marked **Latest**:
 <https://github.com/1968belair-netizen/bom-compare-tool/releases/latest>
-The attached file is `BOMCompare_<version>.zip` (for example `BOMCompare_0.9.0.zip`). It has **no config**:
-after extracting, copy your `config.local.ini` next to `BOMCompare.exe`. Then follow section A.
+The attached file is `BOMCompare_<version>.zip` (for example `BOMCompare_0.9.1.zip`). Nothing else is
+needed: the Macola connection (server BITZERSQL, database 010, your Windows login, read-only) is built in and
+the ODBC driver is picked automatically. Follow section A.
 
 How releases are made: only GitHub Actions builds them, never the laptop (SentinelOne quarantined a locally
 built exe). No thread launches, self-tests or builds an .exe on the laptop; only Jacob double-clicks the app.
@@ -65,3 +66,10 @@ python -m bom_compare.ui
 ```
 
 From source, `bomcompare_log.txt` and `bomcompare_crash.txt` go to `local\` (gitignored).
+No `config.local.ini` is needed from source either; the built-in Macola settings are used.
+
+## F. For Jacob / IT: optional override
+
+Only if the Macola server or database ever changes: put a `config.local.ini` next to `BOMCompare.exe` (or in
+the repository folder when running from source), using `config.example.ini` as the example. Only the lines you
+set are overridden. The banner and Run info then say "Settings: config.local.ini". Never put a password in it.

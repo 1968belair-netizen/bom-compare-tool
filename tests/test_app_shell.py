@@ -117,17 +117,66 @@ def macola_sql():
 
 def test_green_banner_shows_login(monkeypatch, macola_sql):
     conn = FakeConn()
-    monkeypatch.setattr(macola_sql, "read_config", lambda *a, **k: {"server": "S", "database": "DB1"})
+    monkeypatch.setattr(macola_sql, "read_config",
+                        lambda *a, **k: {"server": "S", "database": "DB1", "source": "built-in"})
     monkeypatch.setattr(macola_sql, "connect", lambda cfg=None: conn)
     b = startup.check_macola()
     assert b.ok and "DOMAIN\\test.user" in b.text and "DB1" in b.text and "read-only" in b.text
+    assert "Settings: built-in" in b.text
     assert conn.closed and conn.cur.sql.strip().upper().startswith("SELECT")
 
 
-def test_red_banner_without_config(monkeypatch, macola_sql):
-    monkeypatch.setattr(macola_sql, "find_config", lambda *a, **k: None)
+def test_banner_shows_built_in_settings_without_config(monkeypatch, macola_sql, tmp_path):
+    """No config.local.ini anywhere: built-in BITZERSQL / 010 is used and the banner says so."""
+    monkeypatch.setattr(macola_sql, "_config_places", lambda: [tmp_path])
+    seen = {}
+    monkeypatch.setattr(macola_sql, "connect", lambda cfg=None: seen.update(cfg or {}) or FakeConn())
     b = startup.check_macola()
-    assert not b.ok and "config.local.ini not found" in b.text
+    assert b.ok and "BITZERSQL / 010" in b.text and "Settings: built-in" in b.text
+    assert seen["server"] == "BITZERSQL" and seen["database"] == "010"
+
+
+def test_banner_shows_config_local_ini_when_it_overrides(monkeypatch, macola_sql, tmp_path):
+    (tmp_path / "config.local.ini").write_text("[macola]\nserver = NEWSQL\n", encoding="utf-8")
+    monkeypatch.setattr(macola_sql, "_config_places", lambda: [tmp_path])
+    monkeypatch.setattr(macola_sql, "connect", lambda cfg=None: FakeConn())
+    b = startup.check_macola()
+    assert b.ok and "NEWSQL / 010" in b.text and "Settings: config.local.ini" in b.text
+
+
+def test_red_banner_when_no_driver(monkeypatch, macola_sql, tmp_path):
+    monkeypatch.setattr(macola_sql, "_config_places", lambda: [tmp_path])
+    monkeypatch.setattr(macola_sql, "installed_drivers", lambda: ["Microsoft Access Driver (*.mdb, *.accdb)"])
+    monkeypatch.setitem(__import__("sys").modules, "pyodbc", object())
+    b = startup.check_macola()
+    assert not b.ok and "No SQL Server driver found" in b.text and "Ask IT" in b.text
+    assert "Settings: built-in" in b.text
+
+
+def test_red_banner_cannot_reach_server(monkeypatch, macola_sql):
+    monkeypatch.setattr(macola_sql, "read_config",
+                        lambda *a, **k: {"server": "BITZERSQL", "database": "010", "source": "built-in"})
+
+    def fail(cfg=None):
+        raise RuntimeError("('08001', '[08001] [Microsoft][ODBC Driver 18 for SQL Server]Named Pipes Provider: "
+                           "Could not open a connection to SQL Server [53].')")
+
+    monkeypatch.setattr(macola_sql, "connect", fail)
+    b = startup.check_macola()
+    assert not b.ok and "Can't reach the Macola server BITZERSQL" in b.text and "VPN" in b.text
+
+
+def test_red_banner_no_read_access(monkeypatch, macola_sql):
+    monkeypatch.setattr(macola_sql, "read_config",
+                        lambda *a, **k: {"server": "BITZERSQL", "database": "010", "source": "built-in"})
+
+    def fail(cfg=None):
+        raise RuntimeError("('42000', '[42000] Cannot open database \"010\" requested by the login. "
+                           "The login failed. (4060)')")
+
+    monkeypatch.setattr(macola_sql, "connect", fail)
+    b = startup.check_macola()
+    assert not b.ok and "Ask IT to give your Windows login read access to Macola database 010" in b.text
 
 
 def test_red_banner_names_missing_driver(monkeypatch, macola_sql):
@@ -150,7 +199,7 @@ def test_red_banner_on_unreachable_server(monkeypatch, macola_sql):
 
     monkeypatch.setattr(macola_sql, "connect", fail)
     b = startup.check_macola()
-    assert not b.ok and "Login timeout expired" in b.text
+    assert not b.ok and "Can't reach the Macola server S" in b.text and "Settings: built-in" in b.text
 
 
 # ---------------------------------------------------------------- shipped files
@@ -180,8 +229,7 @@ def test_folder_check_flags_problems(tmp_path):
     problems = check(folder, expect_config=False)
     assert "missing BOMCompare.exe" in problems
     assert "SOP image missing: images/x.png" in problems
-    assert "config.local.ini must not be in the test build" in problems
-    assert "config.local.ini missing (release build needs it)" in check(tmp_path / "empty", expect_config=True)
+    assert any(p.startswith("config.local.ini must not be in the zip") for p in problems)
 
 
 def test_screenshot_size_check():

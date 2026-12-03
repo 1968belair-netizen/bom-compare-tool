@@ -4,7 +4,7 @@ PR #4 (form, one-folder build) is merged. Branch `claude/project-thread-u7tkk7` 
 
 ## Done in the packaging PR
 - Green/red Macola banner at the top of the form (`ui/startup.py`): one read-only `SELECT SUSER_SNAME()`;
-  red shows the reason (no config, placeholders, ODBC driver missing, server unreachable). Click to re-check.
+  red shows a plain reason (not on the network/VPN, no read access to database 010, no SQL Server driver). Click to re-check.
 - `bomcompare_log.txt` (rotating, 1 MB x 3) and `bomcompare_crash.txt` next to the exe (`ui/appfiles.py`);
   `local\` when run from source. Crash handlers for the main thread, worker threads and Tk callbacks.
 - Folder layout: BOMCompare.exe, _internal\, README_BOMCompare.txt, SOP_BOMCompare.html, images\.

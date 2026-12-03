@@ -27,12 +27,14 @@
 your own Windows login and reads the SAP export file you pick. It only writes the Excel report and its own log.</div>
 
 <h2>1. Install (once, and for each new version)</h2>
+<p>No setup needed: the Macola connection is built in (your own Windows login, read-only).</p>
 <ol>
-  <li>Save <code>BOMCompare_&lt;date&gt;.zip</code> to your <b>Documents</b> folder.</li>
-  <li>Right-click the zip &gt; <b>Properties</b>. If there is an <b>Unblock</b> box, tick it, click <b>OK</b>.</li>
-  <li>Right-click the zip &gt; <b>Extract All...</b> &gt; <b>Extract</b>.</li>
-  <li>Open the <b>BOMCompare</b> folder and double-click <b>BOMCompare.exe</b>.</li>
-  <li>If Windows says <i>Windows protected your PC</i>: click <b>More info</b>, then <b>Run anyway</b> (approved by IT).</li>
+  <li>Download the zip from the link Jacob sends you.</li>
+  <li>Save it to your <b>Documents</b> folder. Right-click the zip &gt; <b>Properties</b> &gt; tick <b>Unblock</b> &gt; <b>OK</b>.
+      Then right-click the zip &gt; <b>Extract All...</b> &gt; <b>Extract</b>.</li>
+  <li>Open the <b>BOMCompare</b> folder and double-click <b>BOMCompare.exe</b>.
+      If Windows says <i>Windows protected your PC</i>: click <b>More info</b>, then <b>Run anyway</b> (approved by IT).</li>
+  <li><b>Green bar</b> at the top = ready. <b>Red bar</b> = follow the message on it (section 5).</li>
 </ol>
 <p>For a new version: close BOMCompare, delete the old BOMCompare folder, and repeat these steps. Your reports are kept.</p>
 
@@ -41,7 +43,7 @@ your own Windows login and reads the SAP export file you pick. It only writes th
 <figure><img src="images/01_start_connected.png" alt="Form with a green bar: Connected to Macola as DOMAIN\your.name">
 <figcaption>Green: connected (read-only) as your Windows user. Ready to use.</figcaption></figure>
 <figure><img src="images/02_not_connected.png" alt="Form with a red bar showing why Macola is not connected">
-<figcaption>Red: not connected, with the reason. Click the red bar to check again. See section 5.</figcaption></figure>
+<figcaption>Red: not connected, with what to do. Click the red bar to check again. See section 5.</figcaption></figure>
 
 <h2>3. Run a comparison</h2>
 <ol>
@@ -67,13 +69,19 @@ Do not forward reports to management before then.</div>
 <h2>5. If something goes wrong</h2>
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
-  <tr><td>Red bar: <i>config.local.ini not found</i></td><td>The file must be next to BOMCompare.exe. Ask Jacob for it.</td></tr>
-  <tr><td>Red bar: <i>ODBC driver ... is not installed</i></td><td>Ask IT to install the Microsoft ODBC Driver for SQL Server named in the message.</td></tr>
-  <tr><td>Red bar: <i>Login failed</i> or <i>permission</i></td><td>Ask IT for read access to Macola.</td></tr>
+  <tr><td>Red bar: <i>Can't reach the Macola server</i></td><td>You are not on the BITZER network. Connect to the office network or VPN, then click the red bar.</td></tr>
+  <tr><td>Red bar: <i>Your Windows login has no read access to Macola database 010</i></td><td>Ask IT to give your Windows login read access to Macola database 010.</td></tr>
+  <tr><td>Red bar: <i>No SQL Server driver found on this PC</i></td><td>Ask IT to install <i>ODBC Driver 18 for SQL Server</i> from Microsoft.</td></tr>
   <tr><td><i>Is it open in Excel?</i></td><td>Close the report in Excel and click Compare again.</td></tr>
   <tr><td>Any other error, or a box saying BOMCompare hit an unexpected error</td>
       <td>Open <code>bomcompare_log.txt</code> (in the BOMCompare folder) in Notepad and send the <b>last 30 lines</b> to Jacob.
           If <code>bomcompare_crash.txt</code> exists, send it too.</td></tr>
 </table>
+
+<h2>6. For Jacob / IT</h2>
+<p>Built-in settings: server <code>BITZERSQL</code>, database <code>010</code>, Windows authentication, read-only.
+The newest installed SQL Server ODBC driver is picked automatically. Only if the server ever changes: put a
+<code>config.local.ini</code> next to <code>BOMCompare.exe</code> (example: <code>config.example.ini</code> in the
+repository). The bar then says <i>Settings: config.local.ini</i>. Never put a password in it.</p>
 </body>
 </html>

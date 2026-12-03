@@ -129,7 +129,7 @@ No management review until the tool's accuracy is proven:
 - Claude Code project (beta) **BOM Comparison Tool**, using the private repo `1968belair-netizen/bom-compare-tool`.
 - **Local session** on the work laptop (`C:\Users\jpopphan\Documents\BOM Comparison Tool`, or `C:\Tools\bom-compare-tool` if Documents is synced by OneDrive) handles SQL discovery, the live Macola query and real-data validation.
 - **Cloud sessions** handle scaffolding, the SAP loader, the comparison engine, Excel output and tests, using synthetic fixtures. pytest runs in GitHub Actions on windows-latest.
-- Real exports live in `local/`, connection settings in `config.local.ini`, and discovery output in `discovery/`. All three are gitignored.
+- Real exports live in `local/` and discovery output in `discovery/` (both gitignored). Macola connection settings are built in (server BITZERSQL, database 010, Windows authentication, read-only); an optional gitignored `config.local.ini` can override them (decision 2026-12-03).
 
 ### 9.6 Macola discovery results and rules (decided 2026-12-03)
 Phase 1 discovery ran read-only on the work laptop. `sql/macola_bom_explosion.sql` reproduces the printed report for 4HTE-15-2NU-0K line for line (137 of 137 lines, same order, levels, quantities and units). Schema facts are in `docs/macola_discovery_summary.md`.

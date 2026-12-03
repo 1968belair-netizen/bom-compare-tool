@@ -21,5 +21,5 @@ _2026-12-03, cloud thread. Synthetic data only._
 
 ## Next
 - When the laptop's SAP loader fix merges: align `tests/fixtures/synthetic_boms.py` SAP rows to the 37 real headers (`tests/fixtures/sap_rawdata_headers.txt`) and the real phantom-linking rule.
-- Laptop: try `python -c "from bom_compare.macola_sql import search_models; print(search_models('4HTE'))"` with config.local.ini filled in; then `load_model('4HTE-15-2NU-0K')` and compare with the printed report.
+- Laptop: try `python -c "from bom_compare.macola_sql import search_models; print(search_models('4HTE'))"` (no config file needed: built-in BITZERSQL / 010); then `load_model('4HTE-15-2NU-0K')` and compare with the printed report.
 - Decisions A1–A8 approved 2026-12-03: docs/decisions.md.

@@ -4,7 +4,7 @@
 
 Result: dist\\BOMCompare\\ with BOMCompare.exe, _internal\\, README_BOMCompare.txt,
 SOP_BOMCompare.html and images\\ (same layout as RMA Tools). No config.local.ini:
-users copy theirs next to BOMCompare.exe. Releases are built ONLY in GitHub Actions
+the app uses built-in Macola settings (an optional config.local.ini next to the exe overrides them). Releases are built ONLY in GitHub Actions
 (build.yml, artifact BOMCompare-windows); never build or launch the exe on the laptop.
 One-folder (not one-file) on purpose: one-file unpacks into %TEMP% on every start,
 which endpoint protection such as SentinelOne tends to block. UPX is off for the

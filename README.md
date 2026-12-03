@@ -69,7 +69,7 @@ Each time:
 5. Real files: put exports in `local\`; reports go to `output\`. Both are
    gitignored. Examples:
    - Saved Macola query: `python -m bom_compare --sap local\<export>.xlsx --macola local\<macola_query>.csv`
-   - Live Macola (laptop, once merged): `python -m bom_compare --sap local\<export>.xlsx --live-model 4HTE-15-2NU-0K --as-of 2026-12-03`
+   - Live Macola (laptop, no config file needed): `python -m bom_compare --sap local\<export>.xlsx --live-model 4HTE-15-2NU-0K --as-of 2026-12-03`
    - Find a model: `python -m bom_compare --search 4HTE`
    - Next run with your edits: add `--previous output\<last report>.xlsx`
 
@@ -100,9 +100,22 @@ path = run(RunOptions(sap_file="local/export.xlsx", macola_file="local/macola.cs
 ## Privacy rules
 - Real BOM exports, discovery output and reports never go in the repo
   (`local/`, `discovery/`, `output/`, `*.xlsx`, `*.csv` are gitignored).
-- Connection settings go in `config.local.ini` (gitignored). Copy
-  `config.example.ini` to start.
+  Passwords and credentials never go in the repo either.
+- The Macola server name and database **are** in the code (jacob's decision,
+  2026-12-03; private repo, Windows authentication, so no credentials exist).
 - Macola access is read-only. The tool never writes to Macola or SAP.
+
+## Macola connection: no setup
+Built in: server `BITZERSQL`, database `010`, Windows authentication,
+read-only (`ApplicationIntent=ReadOnly`, SELECT only). The ODBC driver is
+picked automatically: the newest of ODBC Driver 18, 17, 13 for SQL Server,
+then the "SQL Server" driver that ships with Windows. Run info shows the
+settings source and the driver used; the form's banner shows the source.
+
+Optional override (only if the server ever changes): a `config.local.ini`
+next to `BOMCompare.exe`, or in the repository folder when running from
+source. See `config.example.ini`; lines you leave out keep the built-in value.
+The file is gitignored and never required.
 
 ## Layout
 ```

@@ -1,7 +1,7 @@
 name: build-windows
 
 # THE release build of the one-folder Windows app (RMA Tools layout). Releases are built only here,
-# never on the laptop. No config.local.ini inside: users copy theirs next to BOMCompare.exe.
+# never on the laptop. No config.local.ini inside: the app uses built-in Macola settings.
 # Takes the SOP screenshots, builds, checks the folder (asInvoker, no UPX, version info,
 # README/SOP/images/logo, no config), runs the exe once with --self-test on synthetic data on the
 # runner, and uploads the zip as artifact BOMCompare-windows. Release: the first green build on main
@@ -84,8 +84,10 @@ jobs:
 
           1. Download $env:ZIP below and save it to Documents.
           2. Right-click it > Properties > tick Unblock > OK. Then Extract All.
-          3. Copy your config.local.ini next to BOMCompare.exe (the zip has no config).
-          4. Double-click BOMCompare.exe. If SmartScreen appears: More info > Run anyway.
+          3. Double-click BOMCompare.exe. If SmartScreen appears: More info > Run anyway.
+          4. Green bar at the top = ready. Red bar = follow the message on it.
+
+          No setup needed: the Macola server and database are built in (read-only, your Windows login).
 
           Instructions with pictures: SOP_BOMCompare.html in the folder. Built by GitHub Actions run ${{ github.run_id }}.
           "@

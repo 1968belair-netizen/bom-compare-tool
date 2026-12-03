@@ -17,3 +17,9 @@
 - No thread ever launches, self-tests or rebuilds an .exe on the laptop. Only jacob double-clicks built apps. Threads run the tool from source (`python -m bom_compare`) on the laptop.
 - No ctypes or unusual Windows API calls in the app (fonts: use installed fonts only; fall back to Arial).
 - Releases are deliberate and versioned. Don't produce new release builds unless jacob asks.
+
+## What may go in the repo (jacob, 2026-12-03)
+- Allowed: the Macola server name and database (`BITZERSQL`, `010`). They are the tool's built-in defaults;
+  the connection uses Windows authentication, so there are no credentials.
+- Never in the repo: passwords, credentials, real BOM exports, real reports, discovery output.
+- `config.local.ini` is optional (an override only, gitignored). Nothing may require it.
