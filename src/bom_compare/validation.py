@@ -188,7 +188,7 @@ def compare_macola_to_printed(
         n = int((table["Status"] == status).sum())
         ok = None if status in (MATCH, EXPLAINED_DESC, EXPLAINED_DATE) else n == 0
         res.add(status, ok, f"{n} line(s)")
-    res.add("Every line accounted for", _accounted(table, len(active), len(printed)),
+    res.add("Every line accounted for", _accounted(table, set(active["line_id"].astype(int)), len(printed)),
             "each SQL and printed line appears exactly once in the table")
     return res
 
@@ -259,10 +259,11 @@ def _dates_note(r, printed_date) -> str:
     return " (" + ", ".join(b for b in bits if b) + ")"
 
 
-def _accounted(table: pd.DataFrame, n_sql: int, n_printed: int) -> bool:
-    sql = [x for x in table["SQL line"] if x != ""]
+def _accounted(table: pd.DataFrame, active_ids: set, n_printed: int) -> bool:
+    """Each active SQL line and each printed line once (inactive lines only appear as explanations)."""
+    sql = [x for x in table["SQL line"] if x != "" and x in active_ids]
     pr = [x for x in table["Printed row"] if x != ""]
-    return len(sql) == len(set(sql)) == n_sql and len(pr) == len(set(pr)) == n_printed
+    return len(sql) == len(set(sql)) == len(active_ids) and len(pr) == len(set(pr)) == n_printed
 
 
 # ------------------------------------------------------------ 2. SAP loader vs RawData

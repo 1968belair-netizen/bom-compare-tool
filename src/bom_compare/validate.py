@@ -6,7 +6,7 @@ Tools:
   report       read a written report back: every input line accounted for once (9.4.4)
 
 Each tool writes a small workbook (Summary + detail) and prints the summary.
-Exit code 0 = all checks OK, 1 = at least one FAIL. No subprocess is used.
+Exit code 0 = all checks OK, 1 = at least one FAIL. Everything runs in this process.
 See docs/VALIDATION.md for when to run each one.
 """
 

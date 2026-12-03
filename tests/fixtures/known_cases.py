@@ -148,6 +148,15 @@ CASES = [
         needs="SAP rule",
     ),
     KnownCase(
+        "empty_phantom_physical_part", "Empty SAP phantom on a physical part (nameplate, valve, label, paint)",
+        "jacob 2026-12-03 / Layer 2",
+        "High-severity anomaly for 70821000 (nameplate) separate from the empty housing phantom 70820000",
+        macola=_COMMON_M + [M(1, "70021000", "NAMEPLATE", 1)],
+        sap=_COMMON_S + [S("70821000", "Nameplate TST", 1, phantom="X", level="1", path="1"),
+                         S("70820000", "Housing TST D34", 1, phantom="X", level="1", path="2")],
+        needs="B",
+    ),
+    KnownCase(
         "piston_subassembly", "Piston/rod subassembly in Macola, single part in SAP", "9.4.3",
         "Anomaly 'Group in one system, single part in the other' for 70030000",
         macola=_COMMON_M + [M(1, "70030000", "ASSY,PSTN/ROD", 4, make_buy="M", stocked="Y"),

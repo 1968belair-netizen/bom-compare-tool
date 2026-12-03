@@ -76,6 +76,14 @@ def check_phantom_linking(macola, sap, run):
     assert anomalies(run, type_contains="order path not resolved").empty
 
 
+def check_empty_phantom_physical_part(macola, sap, run):
+    physical = anomalies(run, "70821000", ["physical part"])
+    assert len(physical) == 1
+    assert anomalies(run, "70820000", ["physical part"]).empty  # housing phantom stays its own type
+    if "Severity" in physical:
+        assert physical.iloc[0]["Severity"] == "High"
+
+
 def check_piston_subassembly(macola, sap, run):
     assert len(anomalies(run, "70030000", "group in one system, single part in the other")) == 1
 
