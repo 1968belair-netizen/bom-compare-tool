@@ -207,3 +207,14 @@ def test_release_script_never_uploads():
         elif isinstance(node, ast.ImportFrom) and node.module:
             mods.add(node.module.split(".")[0])
     assert not mods & {"requests", "urllib", "http", "socket", "ftplib", "smtplib", "git", "github", "subprocess"}
+
+
+def test_screenshot_size_check():
+    check = _load("make_screenshots").check_size
+    check((800, 650), (800, 650), (800, 650), (790, 640))
+    with pytest.raises(RuntimeError, match="client area"):
+        check((820, 700), (900, 700), (900, 700), (900, 700))      # picture cropped
+    with pytest.raises(RuntimeError, match="scaling"):
+        check((1000, 875), (1000, 875), (800, 700), (800, 700))   # DPI mismatch
+    with pytest.raises(RuntimeError, match="cut off"):
+        check((820, 700), (820, 700), (820, 700), (900, 700))      # form wider than window

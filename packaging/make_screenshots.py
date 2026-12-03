@@ -1,4 +1,4 @@
-"""Take the form screenshots used by SOP_BOMCompare.html. Windows only (Pillow ImageGrab).
+"""Take the form screenshots used by SOP_BOMCompare.html. Windows only (PrintWindow + Pillow).
 
     python packaging\\make_screenshots.py <output folder>
 
@@ -26,21 +26,77 @@ FAKE_USER = "DOMAIN\\your.name"
 FAKE_DOCS = "C:\\Users\\your.name\\Documents"
 
 
-def _grab(root, path: Path) -> None:
-    from PIL import ImageGrab
+def window_image(root):
+    """Picture of the form's own client area via PrintWindow on its HWND.
 
+    Only this window is drawn, so nothing behind it can leak into the picture,
+    and the size comes from the window itself (no screen coordinates, so display
+    scaling can't shift or crop it). Windows only; ctypes, no subprocess.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    from PIL import Image
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    hwnd = int(root.wm_frame(), 16)  # Tk's toplevel window (title bar excluded via client area)
+    rect = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    w, h = rect.right - rect.left, rect.bottom - rect.top
+    hdc = user32.GetDC(hwnd)
+    mem = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+    old = gdi32.SelectObject(mem, bmp)
+    try:
+        PW_CLIENTONLY, PW_RENDERFULLCONTENT = 1, 2
+        if not user32.PrintWindow(hwnd, mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT):
+            raise RuntimeError("PrintWindow failed")
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
+                        ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                        ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+        bih = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.SelectObject(mem, old)
+        if gdi32.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bih), 0) != h:
+            raise RuntimeError("GetDIBits failed")
+        img = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(hwnd, hdc)
+    return img, (w, h)
+
+
+def check_size(img_size, client_size, window_size, needed_size) -> None:
+    """The picture must be exactly the window's client area, and the window must fit the whole form."""
+    if tuple(img_size) != tuple(client_size):
+        raise RuntimeError(f"picture {img_size} is not the window's client area {client_size}")
+    if tuple(client_size) != tuple(window_size):
+        raise RuntimeError(f"client area {client_size} differs from Tk's window size {window_size} "
+                           "(display scaling mismatch)")
+    if window_size[0] < needed_size[0] or window_size[1] < needed_size[1]:
+        raise RuntimeError(f"window {window_size} is smaller than the form needs {needed_size}: it would be cut off")
+
+
+def _grab(root, path: Path) -> None:
+    root.geometry("")  # back to the form's natural size, so nothing is cut off
     root.update_idletasks()
     root.update()
     root.after(400)
     root.update()
-    x, y = root.winfo_rootx(), root.winfo_rooty()
-    w, h = root.winfo_width(), root.winfo_height()
-    img = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+    img, client = window_image(root)
+    check_size(img.size, client, (root.winfo_width(), root.winfo_height()),
+               (root.winfo_reqwidth(), root.winfo_reqheight()))
     colors = img.convert("RGB").getcolors(maxcolors=1_000_000) or []
-    if w < 600 or h < 400 or len(colors) < 20:  # a blank or black grab means no visible desktop
-        raise RuntimeError(f"Screenshot {path.name} looks empty ({w}x{h}, {len(colors)} colours)")
+    if len(colors) < 20:  # blank or black: the window was not drawn
+        raise RuntimeError(f"Screenshot {path.name} looks empty ({img.size}, {len(colors)} colours)")
     img.save(path)
-    print(f"{path.name}: {w}x{h}, {len(colors)} colours")
+    print(f"{path.name}: {img.size[0]}x{img.size[1]} = window client area, {len(colors)} colours")
 
 
 def make(out: Path) -> list[Path]:
@@ -52,13 +108,13 @@ def make(out: Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     root = tk.Tk()
     root.title("BOMCompare: Macola vs SAP (read-only)")
-    root.geometry("820x700+40+40")
     root.attributes("-topmost", True)
     form = BomCompareForm(root, check_on_start=False)
     form.out_folder.set(f"{FAKE_DOCS}\\BOM Comparison Output")
     form.as_of.set("2026-12-03")
     form.source.set(controller.SOURCE_LIVE)
     form._on_source_change()
+    root.geometry("+40+40")
     files = []
     try:
         form.set_banner(True, f"Connected to Macola (database MACOLA_DB, read-only) as {FAKE_USER}")
