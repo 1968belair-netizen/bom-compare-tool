@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from .model import (
+    LINE_COLUMNS,
     SIGNALS_BOTH,
     SIGNALS_GRP_ONLY,
     SIGNALS_RULE_ONLY,
@@ -182,6 +183,9 @@ def load_macola_frame(
             "missing_item_master": _flag(row[cols["missing_item_master"]]) if "missing_item_master" in cols else False,
         })
 
+    if not records:
+        result.lines = pd.DataFrame(columns=LINE_COLUMNS)
+        return result
     _link_parents(records)
     by_id = {r["line_id"]: r for r in records}
     _paths_and_quantities(records, by_id)

@@ -33,3 +33,14 @@ def test_units_and_numbers():
 def test_dash_stripping():
     assert normalize_part("308072-35", strip_dashes=True) == "30807235"
     assert normalize_part("308072-35") == "308072-35"
+
+
+def test_match_key_for_matching_only():
+    from bom_compare.normalize import match_key, original_number
+    assert match_key("308072-35") == "30807235"
+    assert match_key("000000000100036126") == "100036126"
+    assert match_key("099002102X") == "099002102X"
+    assert match_key("0990-02") == "99002"
+    assert match_key(30807235.0) == "30807235"
+    assert match_key(" 910011-50-2k ") == "910011502K"
+    assert original_number(" 308072-35 ") == "308072-35"
