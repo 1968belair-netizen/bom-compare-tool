@@ -31,6 +31,10 @@ One row per input line, nothing dropped. Columns:
                       'both'                 rule and 'GRP' agree it is a group
                       'rule only (disagree)' M + N + components, no 'GRP' in text
                       'GRP only (disagree)'  'GRP' in text, rule does not fire
+    order_level     SAP RawData Order level as a number (0 = blank, a direct order
+                    component); None for Macola
+    order_path      SAP RawData Order path as given, trimmed ('' when blank or Macola);
+                    tells which phantom on the order a row belongs to
     active_same_component  number of ACTIVE lines under the same parent line with
                     the same part (0 for an inactive line); > 1 is an anomaly
     has_children    filled by finalize(): True if any line points to it
@@ -64,6 +68,8 @@ LINE_COLUMNS = [
     "seq_no",
     "phantom_signals",
     "active_same_component",
+    "order_level",
+    "order_path",
     "has_children",
 ]
 
@@ -80,6 +86,8 @@ _DEFAULTS = {
     "end_date": None,
     "seq_no": None,
     "phantom_signals": "",
+    "order_level": None,
+    "order_path": "",
 }
 
 
@@ -104,6 +112,7 @@ def finalize(lines: pd.DataFrame) -> pd.DataFrame:
     lines["inactive_reason"] = lines["inactive_reason"].fillna("")
     lines["item_unit"] = lines["item_unit"].fillna("")
     lines["phantom_signals"] = lines["phantom_signals"].fillna("")
+    lines["order_path"] = lines["order_path"].fillna("")
     if "active_same_component" not in lines or split:
         lines["active_same_component"] = count_active_same_component(lines)
     parents = set(lines["parent_line_id"].dropna().astype(int))
