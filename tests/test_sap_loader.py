@@ -167,3 +167,10 @@ def test_layer2_twin_location_shows_order_path(sap):
     where = dict(physical_parts_by_description(sap.lines)[next(
         k for k, v in physical_parts_by_description(sap.lines).items() if v[0][0].endswith("70000301"))])
     assert "Order path 4" in next(iter(where.values()))
+
+
+def test_inline_headers_equal_the_committed_real_headers():
+    from pathlib import Path
+    path = Path(__file__).resolve().parent / "fixtures" / "sap_rawdata_headers.txt"
+    real = [x.strip() for x in path.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
+    assert syn.SAP_RAWDATA_HEADERS == real
