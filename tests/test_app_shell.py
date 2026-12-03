@@ -232,6 +232,7 @@ def test_logo_is_bundled_and_used():
 
 
 def test_icon_built_from_logo(tmp_path):
+    pytest.importorskip("PIL", reason="Pillow is a build-only dependency (requirements-build.txt)")
     icon = _load("build").make_icon(icon=tmp_path / "x.ico")
     assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"  # ICO header
 
