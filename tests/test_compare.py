@@ -150,7 +150,9 @@ def test_packaging_category():
     from bom_compare.categories import categorize
     from bom_compare.parttypes import default
     v = default()
-    for d in ("BOX,PACKAGING", "SKID,WOOD", "BAG,POLY", "LBL,SHIPPING", "Box", "LABEL,BOX"):
+    for d in ("BOX,PACKAGING", "SKID,WOOD", "BAG,POLY", "LBL,SHIPPING", "Box", "LABEL,CARTON", "LBL,PACKAGING"):
         assert categorize(d, v.part_type(d)) == "Packaging", d
-    for d in ("BOX,TERM", "Electr.terminal box", "LBL,WARNING"):
+    # laptop rerun 2026-12-03: gaskets for the terminal box and product labels are not packaging
+    for d in ("BOX,TERM", "Electr.terminal box", "LBL,WARNING", "GSKT,BOX TERM", "GSKT,BOX TERM,6MM",
+              "LBL,BOX,4HTE", "LBL,ROTATION"):
         assert categorize(d, v.part_type(d)) != "Packaging", d

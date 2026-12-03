@@ -190,3 +190,9 @@ Goal: the report reads as findings, not noise. Built in `parttypes.py`, `finding
 **6. Main findings** section at the top of the Summary, by theme with severity, count and example numbers: this model's own phantoms empty in SAP (with the other-model housings that share its parts); empty phantoms on physical parts; kits; packaging not on SAP order; superseded parts used in SAP; old and replacement both on the BOM; different part type in the same position; quantity differences; unit problems; other parts in one system only.
 
 Choices made by Claude, open to change: the seeds are kept inline in `seeds.py` (no extra files for the build); kit and replaced-old-part rows are Review; the SAP kit line gets its own status.
+
+**Main findings fixes (laptop rerun after PR #30, 2026-12-03).**
+- Packaging: a part is packaging when its part type is Packaging (box, skid, bag), when it is a label that says shipping / packaging / carton / crate / pallet / skid, or, with no known part type, when the description has one of those words. A bare "BOX" only counts through the part type, so terminal-box gaskets and product labels are not packaging.
+- Each empty phantom counts in one theme: "Empty phantoms on physical parts" wins over "own phantoms empty", and its count equals the number of those anomalies.
+- Other-model housings that hold this model's group contents are a separate "Shares its parts" line under "own phantoms empty".
+- Unit problems count each part once (a unit-mismatch row and a unit-change finding on the same part).

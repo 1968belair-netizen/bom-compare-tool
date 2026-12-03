@@ -1142,18 +1142,15 @@ def main_findings(run: ComparisonRun) -> list:
     st = l1["Status"] if not l1.empty else pd.Series(dtype=str)
     from .groups import EMPTY_ASSEMBLY, EMPTY_OTHER, EMPTY_PHYSICAL, UNIT_CHANGE
     from .matching import DIFFERENT_TYPE
-    own_empty = anoms(EMPTY_ASSEMBLY, EMPTY_OTHER)
-    own_empty = own_empty[own_empty["Source"] == "SAP"] if not own_empty.empty else own_empty
-    sharing = anoms(order_issues.OTHER_MODEL_MATCH)
-    own_text = parts(own_empty)
-    if not sharing.empty:
-        own_text += ("; other-model housings sharing this model's parts: "
-                     + ", ".join(f"{p} ({d})" for p, d in zip(sharing["Part"], sharing["Description"])))
     physical = anoms(EMPTY_PHYSICAL)
+    physical_parts = set(physical["Part"].astype(str)) if not physical.empty else set()
+    # each empty phantom in one theme only: 'on a physical part' wins (laptop rerun 2026-12-03)
+    own_empty = anoms(EMPTY_ASSEMBLY, EMPTY_OTHER)
+    if not own_empty.empty:
+        own_empty = own_empty[(own_empty["Source"] == "SAP") & ~own_empty["Part"].astype(str).isin(physical_parts)]
+        own_empty = own_empty.drop_duplicates("Part")
+    sharing = anoms(order_issues.OTHER_MODEL_MATCH)
     pairs = rows(st == findings.EMPTY_PAIR)
-    empty_parts = set(physical["Part"].astype(str)) if not physical.empty else set()
-    empty_parts |= {normalize_part(x, strip_dashes=True, strip_leading_zeros=True) for x in pairs["SAP number"]} \
-        if not pairs.empty else set()
     kits = rows(st == findings.KIT_CONTENTS)
     packaging = rows((st == MISSING_IN_SAP) & (l1["Category"] == "Packaging")) if not l1.empty else l1
     superseded = rows(st.isin([INACTIVE_IN_MACOLA, findings.SAP_SUPERSEDED]))
@@ -1164,12 +1161,22 @@ def main_findings(run: ComparisonRun) -> list:
     unit_change = anoms(UNIT_CHANGE)
     other_missing = rows(st.isin([MISSING_IN_SAP, MISSING_IN_MACOLA])
                          & (l1["Category"] != "Packaging")) if not l1.empty else l1
+    # one entry per part: a unit mismatch row and a unit-change anomaly on the same part count once
+    unit_examples: dict = {}
+    for _, u in (units.iterrows() if not units.empty else []):
+        unit_examples.setdefault(str(u["Part"]), str(u["Macola number"] or u["SAP number"]))
+    for p in (unit_change["Part"].astype(str) if not unit_change.empty else []):
+        unit_examples.setdefault(p, p)
+    unit_parts, unit_examples = set(unit_examples), list(unit_examples.values())
     kit_text = "; ".join(f"Macola {m} = SAP kit {s} ({n} part(s))" for m, s, n in run.kits if n)
     return [
-        ("This model's own phantoms empty in SAP", "Review", len(own_empty), own_text),
-        ("Empty phantoms on physical parts", "High", len(empty_parts),
-         ", ".join(sorted(empty_parts)[:6]) + (f"; {len(pairs)} shown on 'Parts compared' as one row with "
-                                                "the Macola part" if len(pairs) else "")),
+        ("This model's own phantoms empty in SAP", "Review", len(own_empty), parts(own_empty)),
+        ("   Shares its parts: other-model housings holding this model's group contents", "Review",
+         len(sharing), ", ".join(f"{p} ({d})" for p, d in zip(sharing["Part"], sharing["Description"]))
+         if not sharing.empty else ""),
+        ("Empty phantoms on physical parts", "High", len(physical),
+         parts(physical) + (f"; {len(pairs)} of them shown on 'Parts compared' as one row with the Macola part"
+                            if len(pairs) else "")),
         ("Kits: Macola group = one SAP kit (contents not in export)", "Review", len(kits), kit_text),
         (f"Packaging not on SAP order: {len(packaging)}", "High", len(packaging), nums(packaging)),
         ("Superseded parts used in SAP (inactive or obsolete by description in Macola)", "High",
@@ -1178,7 +1185,8 @@ def main_findings(run: ComparisonRun) -> list:
         ("Different part type in the same position", "High", len(diff_type), parts(diff_type)),
         ("Quantity differences", "High", len(qty), nums(qty)),
         ("Unit problems (units that can't be converted, unit change across a phantom)", "High",
-         len(units) + len(unit_change), ", ".join(x for x in (nums(units), parts(unit_change)) if x)),
+         len(unit_parts), ", ".join(unit_examples[:6]) + (f" … (+{len(unit_examples) - 6})"
+                                                          if len(unit_examples) > 6 else "")),
         ("Other parts in one system only", "High", len(other_missing), nums(other_missing)),
     ]
 
