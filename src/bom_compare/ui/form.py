@@ -49,7 +49,8 @@ class BomCompareForm(ttk.Frame):
         self.status = tk.StringVar(value="Ready.")
 
         self.banner_ok: bool | None = None
-        self.banner = tk.Label(master, anchor="w", padx=10, pady=6, font=("Segoe UI", 10, "bold"))
+        self.banner = tk.Label(master, anchor="w", justify="left", wraplength=720, padx=10, pady=6,
+                               font=("Segoe UI", 10, "bold"))
         self.banner.grid(row=0, column=0, sticky="ew")
         self.banner.bind("<Button-1>", lambda _e: self.check_connection())
         self._build()
