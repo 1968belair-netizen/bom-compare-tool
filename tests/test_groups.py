@@ -180,3 +180,22 @@ def test_unit_change_across_phantom_high_and_not_converted():
     assert "Unit mismatch – review" in a["detail"]
     assert G.UNIT_MISMATCH_REVIEW == __import__("bom_compare.compare", fromlist=["x"]).UNIT_MISMATCH
     assert list(G.unit_change_lines(sap)) == [2]
+
+
+def test_empty_wrapper_phantom_is_high_and_names_the_part():
+    # laptop finding: empty 'Eccentric shaft' phantom; the shaft itself sits only in another housing
+    sap = l2.build_lines([
+        (1, "30909163", "Eccentric shaft", 1, "PC", True),
+        (1, "30909200", "Housing TST-200", 1, "PC", True),
+        (2, "30111860", "Eccentric shaft", 1, "PC", False),
+        (1, "30909300", "Crankcase heater", 1, "PC", True),
+    ], "SAP")
+    mac = l2.build_lines([(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)], "Macola")
+    found = {a["part"]: a for a in G.group_anomalies(mac, sap)}
+    a = found["30909163"]
+    assert (a["type"], a["severity"]) == (G.EMPTY_PHYSICAL, "High")
+    assert "30111860" in a["detail"] and "missing" in a["detail"]
+    assert found["30909300"]["type"] == G.EMPTY_OTHER  # no physical twin, no keyword
+    t = match_groups(mac, sap)
+    r = t[t["SAP number"] == "30909163"].iloc[0]
+    assert r["Severity"] == "High" and "30111860" in r["Detail"]

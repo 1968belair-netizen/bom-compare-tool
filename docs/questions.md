@@ -41,7 +41,7 @@ Groups with no counterpart need a status so every group appears exactly once. Op
 
 **B3. How to tell an empty phantom on a physical part (High) from an empty housing phantom (Review).**
 Options: (a) description keywords, editable lists in `groups.py` (housing words win, then physical words such as NAMEPLATE, VALVE, LABEL, PAINT, OIL, SCREW, GASKET, then assembly words such as GRP, COMPL, ASSY), with anything else "Empty phantom, not classified" (Review); (b) a user-edited classification sheet; (c) treat every empty phantom as High.
-**Recommended: (a) now, (b) later if the lists miss real cases.** Went with (a). Check on the laptop: is "Eccentric shaft" (30809163) a physical part (High) or part of the housing selection problem (Review)? Today it lands in "not classified".
+**Recommended: (a) now, (b) later if the lists miss real cases.** Went with (a). Laptop answer (2026-12-03): 30809163 "Eccentric shaft" is a phantom wrapping one physical part (shaft 30111860, same description), empty in this order, so the model's shaft is missing: **High**. Added rule, checked before the keywords: an empty phantom whose description equals a physical (non-phantom) part's elsewhere in the same BOM is "Empty phantom on a physical part" (High) and names that part. The same rule will catch 30809143 (housing) and 30809169 (piston/rod) if their physical twins are on the order.
 
 **B4. When are two groups with different numbers "similar" (Content differs) instead of unrelated?**
 Options: (a) at least half of the larger group's part numbers are shared; (b) a stricter 75 %.

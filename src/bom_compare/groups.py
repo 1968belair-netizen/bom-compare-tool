@@ -31,6 +31,8 @@ Empty phantoms (group_anomalies) are split three ways by description
 (jacob, 2026-12-03):
     Empty phantom on a physical part  High: nameplate, valve, label, paint...
         flagged as phantom in SAP, so the physical part never gets issued.
+        Also any empty phantom whose description equals a physical part's
+        elsewhere in the same BOM (a wrapper; that part is missing).
     Empty housing / assembly phantom  Review: e.g. the expected housing
         phantoms with no components (variant BOM selection problem).
     Empty phantom, not classified     Review: description fits neither list.
@@ -42,6 +44,7 @@ Both are shown, nothing is converted; see unit_change_lines.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -90,6 +93,7 @@ class Group:
     instances: int = 1
     inactive_skipped: int = 0
     notes: list = field(default_factory=list)
+    empty_kind: str = ""  # for an empty phantom: EMPTY_PHYSICAL / EMPTY_ASSEMBLY / EMPTY_OTHER
 
 
 @dataclass
@@ -163,6 +167,39 @@ def unit_change_lines(lines: pd.DataFrame, unit_map: UnitMap | None = None) -> d
     return out
 
 
+_WORDS = re.compile(r"[A-Z0-9]+")
+
+
+def _desc_key(description) -> str:
+    return " ".join(sorted(_WORDS.findall(str(description or "").upper())))
+
+
+def physical_parts_by_description(lines: pd.DataFrame) -> dict:
+    """Normalized description -> sorted numbers (as given) of non-phantom lines with it."""
+    out: dict = {}
+    for r in lines[~lines["is_phantom"]].itertuples(index=False):
+        k = _desc_key(r.description)
+        if k:
+            out.setdefault(k, set()).add(str(r.part_raw or r.part))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def empty_phantom_kind(description: str, part: str, index: dict) -> tuple:
+    """(kind, wrapped part numbers or '') for an empty phantom.
+
+    Wrapper rule (laptop check, 2026-12-03): an empty phantom whose description
+    is the same as a physical (non-phantom) part's elsewhere in the same BOM is a
+    wrapper around that part, so the part is missing: High. Example: Eccentric
+    shaft phantom 30809163, empty, while shaft 30111860 with the same description
+    sits only in other-model housing phantoms. Otherwise keywords decide
+    (classify_empty_phantom).
+    """
+    nums = [n for n in index.get(_desc_key(description), []) if n != part]
+    if nums:
+        return EMPTY_PHYSICAL, ", ".join(nums)
+    return classify_empty_phantom(description), ""
+
+
 def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                     unit_map: UnitMap | None = None) -> list[dict]:
     """Layer 2 anomalies, same keys as anomalies.find_anomalies plus 'severity'.
@@ -184,8 +221,17 @@ def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
             })
     for lines in (macola_lines, sap_lines):
         rows = lines[lines["is_phantom"] & ~lines["has_children"]]
+        index = physical_parts_by_description(lines)
         for _, r in rows.iterrows():
-            kind = classify_empty_phantom(r["description"])
+            kind, wrapped = empty_phantom_kind(r["description"], r["part"], index)
+            if wrapped:
+                out.append({
+                    "source": r["source"], "type": kind, "severity": EMPTY_SEVERITY[kind],
+                    "part": r["part"], "description": r["description"], "line_id": int(r["line_id"]),
+                    "detail": (f"Phantom wraps one physical part ({wrapped}) but has no components: "
+                               f"that part is missing for this model. Path {r['path']}"),
+                })
+                continue
             detail = {
                 EMPTY_PHYSICAL: "Physical part set up as a phantom with no components: it will not be "
                                 "issued or built. Check the phantom flag / BOM.",
@@ -312,7 +358,7 @@ def match_groups_detailed(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
     for sk in sorted(s_left):
         s = s_groups[sk]
         emit([], [sk], ONLY_SAP,
-             (f"{classify_empty_phantom(s.description)}." if not s.contents
+             (f"{s.empty_kind or classify_empty_phantom(s.description)}." if not s.contents
               else "No Macola group with this number or similar contents."))
 
     table = pd.DataFrame(rows, columns=GROUP_MAP_COLUMNS)
@@ -347,6 +393,7 @@ def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None) ->
         if r.parent_line_id is not None and not pd.isna(r.parent_line_id):
             children.setdefault(int(r.parent_line_id), []).append(int(r.line_id))
     side = str(lines["source"].iloc[0]) if len(lines) else ""
+    index = physical_parts_by_description(lines)
     groups: dict = {}
     for r in lines.itertuples(index=False):
         if not (r.has_children or r.is_phantom):
@@ -357,6 +404,11 @@ def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None) ->
         if g is None:
             groups[r.part] = Group(side, r.part, str(r.part_raw or r.part), str(r.description or ""),
                                    gtype, contents, 1, skipped)
+            if gtype == TYPE_EMPTY_PHANTOM:
+                kind, wrapped = empty_phantom_kind(r.description, r.part, index)
+                groups[r.part].empty_kind = kind
+                if wrapped:
+                    groups[r.part].notes.append(f"empty phantom wrapping physical part {wrapped}: part missing")
         else:
             g.instances += 1
             g.inactive_skipped += skipped
@@ -476,8 +528,7 @@ def _n_parts(g: Group) -> str:
 
 
 def _severity(gs: list, status: str) -> str:
-    if any(g.type == TYPE_EMPTY_PHANTOM and classify_empty_phantom(g.description) == EMPTY_PHYSICAL
-           for g in gs):
+    if any(g.type == TYPE_EMPTY_PHANTOM and g.empty_kind == EMPTY_PHYSICAL for g in gs):
         return HIGH
     return "" if status == MATCH else REVIEW
 
