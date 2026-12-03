@@ -180,7 +180,8 @@ class BomCompareForm(ttk.Frame):
     def _build_statusbar(self, master):
         bar = tk.Frame(master, bg=style.BODY_BG, padx=12, pady=6)
         bar.columnconfigure(0, weight=1)
-        ttk.Label(bar, textvariable=self.status, style="Status.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(bar, textvariable=self.status, style="Status.TLabel", wraplength=520, justify="left").grid(
+            row=0, column=0, sticky="w")
         self.progress = ttk.Progressbar(bar, mode="indeterminate", length=420)
         self.progress.grid(row=0, column=1, sticky="e", padx=(12, 0))
         return bar
