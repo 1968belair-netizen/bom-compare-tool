@@ -49,7 +49,7 @@ def test_every_group_exactly_once():
 
 def test_severity(table):
     assert set(table.loc[table["Status"] == G.MATCH, "Severity"]) == {""}
-    assert set(table.loc[table["Status"] != G.MATCH, "Severity"]) == {"Review"}
+    assert set(table.loc[table["Status"] != G.MATCH, "Severity"]) == {"Review"}  # no physical empties here
 
 
 def test_type_details(table):
@@ -69,7 +69,46 @@ def test_content_differs_detail(table):
 def test_empty_phantom(table):
     r = _status(table, "", "70800990")
     assert r["SAP type"] == "Phantom, no components"
-    assert "no components" in r["Detail"]
+    assert "Empty housing / assembly phantom" in r["Detail"]
+    assert r["Severity"] == "Review"
+
+
+@pytest.mark.parametrize("desc,kind", [
+    ("Nameplate", G.EMPTY_PHYSICAL), ("NAME PLATE 4HTE", G.EMPTY_PHYSICAL),
+    ("Valve service", G.EMPTY_PHYSICAL), ("Label warning", G.EMPTY_PHYSICAL),
+    ("Paint top coat", G.EMPTY_PHYSICAL), ("Primer", G.EMPTY_PHYSICAL),
+    ("Housing TST D34", G.EMPTY_ASSEMBLY), ("Housing valve plate", G.EMPTY_ASSEMBLY),
+    ("Piston compl.", G.EMPTY_ASSEMBLY), ("GRP,CYL HEAD", G.EMPTY_ASSEMBLY),
+    ("Eccentric shaft", G.EMPTY_OTHER), ("", G.EMPTY_OTHER),
+])
+def test_classify_empty_phantom(desc, kind):
+    assert G.classify_empty_phantom(desc) == kind
+
+
+def test_group_anomalies_physical_high_housing_review():
+    mac = l2.build_lines([(1, "71", "GRP", 1, "EA", True), (2, "72", "X", 1, "EA", False)], "Macola")
+    sap = l2.build_lines([
+        (1, "81", "Nameplate", 1, "PC", True),
+        (1, "82", "Housing TST-200", 1, "PC", True),
+        (1, "83", "Eccentric shaft", 1, "PC", True),
+        (1, "84", "Paint top coat", 1, "PC", True), (2, "85", "Paint", 1, "PC", False),
+    ], "SAP")
+    found = {a["part"]: (a["type"], a["severity"]) for a in G.group_anomalies(mac, sap)}
+    assert found == {
+        "81": (G.EMPTY_PHYSICAL, "High"),
+        "82": (G.EMPTY_ASSEMBLY, "Review"),
+        "83": (G.EMPTY_OTHER, "Review"),
+    }  # 84 has a component: not empty
+    a = G.group_anomalies(mac, sap)[0]
+    assert set(a) == {"source", "type", "severity", "part", "description", "line_id", "detail"}
+
+
+def test_group_map_row_high_for_empty_physical_phantom():
+    mac = l2.build_lines([(1, "81", "GRP,NAMEPLATE", 1, "EA", True), (2, "82", "NAMEPLATE", 1, "EA", False)],
+                         "Macola")
+    sap = l2.build_lines([(1, "81", "Nameplate", 1, "PC", True)], "SAP")
+    r = match_groups(mac, sap).iloc[0]
+    assert (r["Status"], r["Severity"], r["SAP type"]) == (G.CONTENT_DIFFERS, "High", G.TYPE_EMPTY_PHANTOM)
 
 
 def test_empty_phantom_on_both_sides_same_number_matches():

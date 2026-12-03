@@ -24,7 +24,16 @@ Statuses, in the order they are tried:
 
 Every group from both sides appears in the Group map exactly once.
 Severity: Match is blank; everything else is Review (grouping-only differences;
-missing or extra parts are caught at high severity by Layer 1).
+missing or extra parts are caught at high severity by Layer 1), except a row
+holding an empty phantom on a physical part, which is High (see below).
+
+Empty phantoms (group_anomalies) are split three ways by description
+(jacob, 2026-12-03):
+    Empty phantom on a physical part  High: nameplate, valve, label, paint...
+        flagged as phantom in SAP, so the physical part never gets issued.
+    Empty housing / assembly phantom  Review: e.g. the expected housing
+        phantoms with no components (variant BOM selection problem).
+    Empty phantom, not classified     Review: description fits neither list.
 """
 
 from __future__ import annotations
@@ -85,6 +94,58 @@ class GroupResult:
     pairs: list  # (macola keys tuple, sap keys tuple) for every row that has both sides
     macola_groups: dict
     sap_groups: dict
+
+
+# Empty phantom classification (description keywords, upper case, first list wins).
+EMPTY_PHYSICAL = "Empty phantom on a physical part"
+EMPTY_ASSEMBLY = "Empty housing / assembly phantom"
+EMPTY_OTHER = "Empty phantom, not classified"
+HIGH = "High"
+EMPTY_SEVERITY = {EMPTY_PHYSICAL: HIGH, EMPTY_ASSEMBLY: REVIEW, EMPTY_OTHER: REVIEW}
+HOUSING_WORDS = ("HOUSING", "HSG")
+PHYSICAL_WORDS = (
+    "NAMEPLATE", "NAME PLATE", "LABEL", "DECAL", "PLATE", "VALVE", "PAINT", "PRIMER",
+    "HARDENER", "TOP COAT", "TOPCOAT", "OIL", "SCREW", "BOLT", "NUT", "WASHER", "RIVET",
+    "GASKET", "SEAL", "O-RING", "ORING", "PLUG", "CAP", "SIGHT GLASS", "FILTER", "BRACKET",
+)
+ASSEMBLY_WORDS = ("GRP", "GROUP", "COMPL", "COMPLETE", "ASSY", "ASSEMBLY", "KIT", "SET", "MODULE")
+
+
+def classify_empty_phantom(description: str) -> str:
+    """Which kind of empty phantom a description points to (see module doc)."""
+    text = str(description or "").upper()
+    if any(w in text for w in HOUSING_WORDS):
+        return EMPTY_ASSEMBLY
+    if any(w in text for w in PHYSICAL_WORDS):
+        return EMPTY_PHYSICAL
+    if any(w in text for w in ASSEMBLY_WORDS):
+        return EMPTY_ASSEMBLY
+    return EMPTY_OTHER
+
+
+def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame) -> list[dict]:
+    """Layer 2 anomalies, same keys as anomalies.find_anomalies plus 'severity'.
+
+    One entry per empty phantom line (a phantom with no components), classified
+    by classify_empty_phantom.
+    """
+    out = []
+    for lines in (macola_lines, sap_lines):
+        rows = lines[lines["is_phantom"] & ~lines["has_children"]]
+        for _, r in rows.iterrows():
+            kind = classify_empty_phantom(r["description"])
+            detail = {
+                EMPTY_PHYSICAL: "Physical part set up as a phantom with no components: it will not be "
+                                "issued or built. Check the phantom flag / BOM.",
+                EMPTY_ASSEMBLY: "Housing / assembly phantom with no components (BOM selection?).",
+                EMPTY_OTHER: "Phantom with no components; description fits neither list, please classify.",
+            }[kind]
+            out.append({
+                "source": r["source"], "type": kind, "severity": EMPTY_SEVERITY[kind],
+                "part": r["part"], "description": r["description"], "line_id": int(r["line_id"]),
+                "detail": f"{detail} Path {r['path']}",
+            })
+    return out
 
 
 def match_groups(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
@@ -199,7 +260,7 @@ def match_groups_detailed(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
     for sk in sorted(s_left):
         s = s_groups[sk]
         emit([], [sk], ONLY_SAP,
-             ("Phantom with no components." if not s.contents
+             (f"{classify_empty_phantom(s.description)}." if not s.contents
               else "No Macola group with this number or similar contents."))
 
     table = pd.DataFrame(rows, columns=GROUP_MAP_COLUMNS)
@@ -362,6 +423,13 @@ def _n_parts(g: Group) -> str:
     return "no components" if n == 0 else f"{n} part" + ("s" if n != 1 else "")
 
 
+def _severity(gs: list, status: str) -> str:
+    if any(g.type == TYPE_EMPTY_PHANTOM and classify_empty_phantom(g.description) == EMPTY_PHYSICAL
+           for g in gs):
+        return HIGH
+    return "" if status == MATCH else REVIEW
+
+
 def _row(mg: list, sg: list, status: str, detail: str) -> dict:
     notes = [f"Macola {g.number}: {n}" for g in mg for n in g.notes]
     notes += [f"SAP {g.number}: {n}" for g in sg for n in g.notes]
@@ -373,7 +441,7 @@ def _row(mg: list, sg: list, status: str, detail: str) -> dict:
         "SAP group": _JOIN.join(g.description for g in sg),
         "SAP number": _JOIN.join(g.number for g in sg),
         "Status": status,
-        "Severity": "" if status == MATCH else REVIEW,
+        "Severity": _severity(mg + sg, status),
         "Macola type": _JOIN.join(dict.fromkeys(g.type for g in mg)),
         "SAP type": _JOIN.join(dict.fromkeys(g.type for g in sg)),
         "Detail": detail.strip(),

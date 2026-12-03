@@ -120,6 +120,8 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
             add(mk if mk in m_left else "", sk if sk in s_left else "", CROSSREF, "",
                 CROSSREF_CONFLICT,
                 f"Cross-reference says {mk} = {sk}, but {taken} is already matched; not used.")
+            m_left.discard(mk)  # the conflict row accounts for the unmatched side
+            s_left.discard(sk)
 
     matched_m = {r["Macola part"]: r["SAP part"] for r in rows if r["Status"] == MATCHED}
     matched_s = {v: k for k, v in matched_m.items()}
