@@ -1,0 +1,22 @@
+# D. Windows form and packaging: where I left off
+
+Branch `claude/project-thread-u7tkk7`. Owns `src/bom_compare/ui/`, `packaging/`, `.github/workflows/build.yml`,
+`requirements-build.txt`, `tests/test_ui.py`, `docs/INSTALL.md` (plus section D of `docs/questions.md`).
+
+## Done
+- Form (`ui/form.py`): live model search + pick list, or Macola file; as-of date (default today); SAP file;
+  optional previous report; order qty; output folder; Compare; Open output folder (`os.startfile`).
+- Logic without widgets (`ui/controller.py`): input checks with plain messages, worker thread + queue,
+  friendly errors. Tested anywhere; widget test runs on Windows CI.
+- `ui/backend.py`: imports `pipeline.RunOptions/run` (C) and `macola_sql.search_models` (A) if present;
+  otherwise a stub pipeline on current main and a "not in this build yet" message for live search.
+- `--self-test` (`ui/selftest.py`): synthetic run through the same worker path, writes `self_test.log`.
+- `packaging/build.py`: PyInstaller in-process, `--onedir --windowed --noupx`, bundles `synthetic_boms`.
+- `.github/workflows/build.yml`: build on windows-latest, run exe `--self-test`, upload zip artifact.
+- No-subprocess test (AST scan of `src/` and `packaging/`).
+
+## After C and A merge (D merges last)
+1. Rebase on main. `backend.PIPELINE_IS_STUB` should become False; delete `_stub_run` and the stub `RunOptions`.
+2. If `macola_sql` exists, check the live search in the form on the laptop (only the laptop has Macola).
+3. Check `macola_sql` finds `config.local.ini` next to the exe when frozen (questions D1).
+4. If C's report drops or renames "Run info", update `selftest.EXPECTED_SHEETS`.
