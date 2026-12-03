@@ -85,6 +85,7 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
+    as_of = as_of or getattr(macola, "as_of", None)
 
     unit_map = UnitMap(tolerance=opts.tolerance)
     previous_sheets: dict = {}

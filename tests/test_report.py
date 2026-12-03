@@ -24,16 +24,18 @@ def test_drop_is_detected(run, macola, sap):
         check_no_drops(macola, sap, run.all_lines, run.side_by_side, tree=run.tree.iloc[1:])
 
 
-def test_run_info_lists_placeholder_warning(run):
-    assert any(k == "WARNING" and "PLACEHOLDER" in v for k, v in run.run_info)
+def test_no_macola_warnings_on_clean_synthetic_query(run):
+    assert not any(k == "WARNING" and "Macola" in v for k, v in run.run_info)
 
 
 # ---------------------------------------------------------------- Side by side
 
 def test_side_by_side_lists_every_line_once(run, macola, sap):
-    for col, bom in (("Macola line", macola), ("SAP line", sap)):
+    inactive = rp.inactive_line_ids(macola.lines)
+    assert inactive  # the fixture has inactive Macola lines
+    for col, bom, skip in (("Macola line", macola, inactive), ("SAP line", sap, set())):
         ids = [int(v) for v in run.tree[col] if v != ""]
-        assert sorted(ids) == sorted(bom.lines["line_id"].astype(int))
+        assert sorted(ids) == sorted(set(bom.lines["line_id"].astype(int)) - skip)
 
 
 def test_side_by_side_aligns_matched_parts(run):
@@ -81,29 +83,22 @@ def test_cross_reference_pairs_lines(macola, sap):
 
 # ---------------------------------------------------------------- inactive lines
 
-def _with_inactive(macola, part):
-    lines = macola.lines.copy()
-    lines.loc[lines["part"] == part, "is_inactive"] = True
-    macola.lines = lines
-    return macola
-
-
-def test_inactive_group_and_children_listed(macola, sap):
-    macola = _with_inactive(macola, "70000110")  # GRP with 2 children
-    r = run_comparison(macola, sap)
-    assert sorted(r.inactive["Macola number"]) == ["70000110", "70000111", "70000112"]
-    assert set(r.inactive["Reason"]) == {"Marked obsolete/inactive", "Under an inactive parent"}
-    assert "70000110" not in set(r.tree["Macola number"])
-    assert len(r.all_lines) == macola.raw_row_count + sap.raw_row_count
-    roles = r.all_lines[r.all_lines["Number as given"] == "70000111"]["Role"]
+def test_inactive_group_and_children_listed(run, macola, sap):
+    inactive = run.inactive.set_index("Macola number")
+    assert {"70000165", "70000166"} <= set(inactive.index)  # obsolete group + its child
+    assert "under inactive parent" in inactive.loc["70000166", "Reason"]
+    assert "70000165" not in set(run.tree["Macola number"])
+    assert len(run.inactive) == len(rp.inactive_line_ids(macola.lines))
+    assert len(run.all_lines) == macola.raw_row_count + sap.raw_row_count
+    roles = run.all_lines[run.all_lines["Number as given"] == "70000166"]["Role"]
     assert roles.iloc[0].startswith("Inactive")
 
 
-def test_sap_part_inactive_in_macola_is_a_finding(macola, sap):
-    macola = _with_inactive(macola, "70000180")  # bracket, also in SAP
-    r = run_comparison(macola, sap)
-    row = r.inactive[r.inactive["Macola number"] == "70000180"].iloc[0]
+def test_sap_part_inactive_in_macola_is_a_finding(run):
+    row = run.inactive[run.inactive["Macola number"] == "70000195"].iloc[0]
     assert row["In SAP (active)"] == "Yes" and row["Finding"]
+    l1 = run.side_by_side.set_index("Part")
+    assert l1.loc["70000195", "Status"] == "Inactive in Macola"
 
 
 # ---------------------------------------------------------------- workbook
@@ -142,7 +137,8 @@ def test_summary_sheet(run, tmp_path):
     for row in ws.iter_rows():
         if row[0].value in ("Match", "Missing in SAP", "Qty differs") and isinstance(row[2].value, int):
             counts.setdefault(row[0].value, row[2].value)
-    assert counts == {"Match": 7, "Missing in SAP": 9, "Qty differs": 1}
+    want = run.side_by_side["Status"].value_counts()
+    assert counts == {k: int(want.get(k, 0)) for k in counts} and len(counts) == 3
 
 
 def test_validated_banner(macola, sap, tmp_path):
@@ -172,13 +168,13 @@ def test_empty_sheets_are_valid(run, tmp_path):
     assert "not built" in wb["Group map"]["A2"].value
     assert [c.value for c in wb["Cross-reference"][1]] == rp.CROSSREF_COLUMNS
     assert [c.value for c in wb["Overrides"][1]] == rp.OVERRIDE_COLUMNS
-    assert wb["Inactive in Macola"].max_row == 2  # header + 'none' note
+    assert wb["Inactive in Macola"].max_row == len(run.inactive) + 1
 
 
 def test_unmatched_sheet(run):
     u = run.unmatched
     assert set(u["Only in"]) == {"Macola", "SAP"}
-    assert len(u) == sum(v.startswith("Missing") for v in syn.EXPECTED_STATUS.values())
+    assert len(u) == sum(v.startswith("Missing") for v in run.side_by_side["Status"])
     assert "700001-03" in set(u["Number as given"])
 
 

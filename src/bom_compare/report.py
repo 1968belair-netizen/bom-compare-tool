@@ -36,6 +36,7 @@ from . import __version__
 from .anomalies import ANOMALY_COLUMNS, find_anomalies, structure_differences
 from .compare import (
     CONVERTED_MATCH,
+    INACTIVE_IN_MACOLA,
     LAYER1_COLUMNS,
     MATCH,
     MISSING_IN_MACOLA,
@@ -44,6 +45,7 @@ from .compare import (
     SEVERITY,
     UNIT_MISMATCH,
     compare_layer1,
+    layer1_leaf_ids,
 )
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
@@ -143,6 +145,7 @@ STATUS_FILL = {
     QTY_DIFFERS: ORANGE,
     MISSING_IN_SAP: RED,
     MISSING_IN_MACOLA: RED,
+    INACTIVE_IN_MACOLA: RED,
     GROUP_SAME: BLUE,
     TYPE_DIFFERS: YELLOW,
     GROUP_ONLY_MACOLA: RED,
@@ -166,6 +169,7 @@ STATUS_MEANING = {
     QTY_DIFFERS: "Same part, different quantity per model.",
     MISSING_IN_SAP: "In Macola only.",
     MISSING_IN_MACOLA: "In SAP only.",
+    INACTIVE_IN_MACOLA: "In SAP, but inactive or out of date in Macola.",
 }
 
 NOT_VALIDATED = "NOT VALIDATED: not for management. The plan 9.4 validation gate has not been passed."
@@ -542,7 +546,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         ("Converted-unit tolerance", f"±{unit_map.tolerance:.1%}"),
         ("Layer 1 parts compared", len(layer1_table)),
     ]
-    for status in [MATCH, CONVERTED_MATCH, UNIT_MISMATCH, QTY_DIFFERS, MISSING_IN_SAP, MISSING_IN_MACOLA]:
+    for status in [MATCH, CONVERTED_MATCH, UNIT_MISMATCH, QTY_DIFFERS, MISSING_IN_SAP, MISSING_IN_MACOLA,
+                   INACTIVE_IN_MACOLA]:
         info.append((f"  {status}", int((layer1_table["Status"] == status).sum())))
     info.append(("Anomalies", len(anom)))
     info.append(("Inactive Macola lines (not compared)", len(inactive)))
@@ -599,7 +604,7 @@ def check_no_drops(macola, sap, all_lines: pd.DataFrame, side: pd.DataFrame,
             raise NoSilentDropsError(f"{name}: {len(listed)} lines in 'All lines', {bom.raw_row_count} in input")
 
         skip = m_inactive if name == "Macola" else set()
-        leaf_ids = set(bom.lines.loc[~bom.lines["has_children"], "line_id"].astype(int))
+        leaf_ids = layer1_leaf_ids(bom.lines)
         in_layer1 = [int(x) for cell in side[col] if cell for x in str(cell).split(", ")]
         if len(in_layer1) != len(set(in_layer1)):
             raise NoSilentDropsError(f"{name}: a line is counted twice in Layer 1")
@@ -901,7 +906,7 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
     r += 1
     l1 = run.side_by_side
-    for status in [MISSING_IN_SAP, MISSING_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]:
+    for status in [MISSING_IN_SAP, MISSING_IN_MACOLA, INACTIVE_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]:
         n = int((l1["Status"] == status).sum()) if not l1.empty else 0
         fill = STATUS_FILL[status]
         put(r, 1, status, fill=fill)
