@@ -22,15 +22,17 @@ sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 
 def build_snapshot(out_dir: Path) -> dict:
+    """Run the full pipeline (Layer 1 + Layer 2) on the synthetic files and snapshot the workbook."""
     import synthetic_boms as syn
-    from bom_compare.macola_loader import load_macola_frame
-    from bom_compare.report import run_comparison, write_workbook
-    from bom_compare.sap_loader import load_sap_rawdata
+    from bom_compare.pipeline import RunOptions, run
     from bom_compare.validation import workbook_snapshot
 
-    macola = load_macola_frame(syn.macola_query_result(), model=syn.MACOLA_MODEL)
-    sap = load_sap_rawdata(syn.sap_rawdata(), source_name=syn.SAP_FILE_NAME)
-    path = write_workbook(run_comparison(macola, sap), out_dir / "synthetic_report.xlsx")
+    sap_path = out_dir / syn.SAP_FILE_NAME
+    syn.sap_rawdata().to_excel(sap_path, sheet_name="RawData", index=False)
+    macola_path = out_dir / f"macola_{syn.MACOLA_MODEL}.csv"
+    syn.macola_query_result().to_csv(macola_path, index=False)
+    path = run(RunOptions(sap_file=sap_path, macola_file=macola_path, model=syn.MACOLA_MODEL,
+                          as_of=syn.AS_OF, out=out_dir / "synthetic_report.xlsx"))
     return workbook_snapshot(path)
 
 

@@ -65,7 +65,7 @@ PRINTED_QTY_TOLERANCE = 0.0005
 PRINTED_POSITIONS = {"level": 0, "item": 1, "description": 2, "qty": 3, "unit": 4, "item_again": 11}
 
 # Run-info rows whose values change on every run; masked in golden snapshots.
-VOLATILE_RUN_INFO = {"Run at", "Tool version"}
+VOLATILE_RUN_INFO = {"Run at", "Tool version", "Run at / tool version"}
 MASK = "<varies>"
 
 
@@ -376,7 +376,7 @@ def _row_label(data_row) -> str:
 # ------------------------------------------------------------ 3. No silent drops (from the workbook)
 
 ALL_LINES_SHEET = "All lines"
-LAYER1_SHEETS = ("Side by side",)
+LAYER1_SHEETS = ("Parts compared", "Side by side")  # first one with a "Macola lines" column
 INACTIVE_SHEET = "Inactive in Macola"
 
 
@@ -411,7 +411,8 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
     if all_lines is None:
         res.add("'All lines' sheet", False, "sheet not found")
         return res
-    layer1 = next((s for s in (read_sheet(path, n) for n in LAYER1_SHEETS) if s is not None), None)
+    layer1 = next((s for s in (read_sheet(path, n) for n in LAYER1_SHEETS)
+                   if s is not None and "Macola lines" in s), None)
     if layer1 is None:
         res.add("Layer 1 sheet", False, f"none of {LAYER1_SHEETS} found")
         return res
@@ -434,7 +435,8 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
                 f"{bom.raw_row_count} input rows, {len(lines)} loaded, {len(ids)} listed"
                 + _ids_note(missing=missing, duplicated=dupes, unexpected=extra))
         raw_by_id = dict(zip(lines["line_id"].astype(int), lines["part_raw"]))
-        wrong = [i for i, given in zip(ids, listed["Part as given"]) if to_text(given) != to_text(raw_by_id.get(i))]
+        given_col = next(c for c in ("Number as given", "Part as given") if c in listed)
+        wrong = [i for i, given in zip(ids, listed[given_col]) if to_text(given) != to_text(raw_by_id.get(i))]
         res.add(f"{name}: numbers as given", not wrong, f"{len(wrong)} line(s) differ" + _ids_note(lines=wrong))
 
         # Plan 9.6.3: only active lines are compared. A part line is an active line with
@@ -502,8 +504,8 @@ def workbook_snapshot(path) -> dict:
         rows = []
         for row in ws.iter_rows(values_only=True):
             rows.append([_json_cell(v) for v in row])
-        if ws.title == "Run info":
-            rows = [[r[0], MASK] if r and r[0] in VOLATILE_RUN_INFO else r for r in rows]
+        if ws.title in ("Run info", "Summary"):
+            rows = [[r[0], MASK, *r[2:]] if r and r[0] in VOLATILE_RUN_INFO else r for r in rows]
         snap[ws.title] = rows
     wb.close()
     return snap

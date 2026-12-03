@@ -151,7 +151,7 @@ def check_sap_part_inactive_in_macola(macola, sap, run):
 
 
 def check_inactive_not_compared(macola, sap, run):
-    assert "70080001" in set(run.all_lines["Part"])
+    assert "70080001" in set(run.all_lines["Part (matching key)"])
     assert "70080001" not in set(run.side_by_side["Part"])
 
 

@@ -15,7 +15,12 @@ _Updated 2026-12-03._
 - No-drop check follows 9.6.3: active part lines compared once; inactive lines marked, not compared, and on 'Inactive in Macola' once if that sheet exists.
 - Printed report read by position (laptop layout), B/L item cross-check. Golden file regenerated.
 
+## Updated after C (#8) merged
+- Workbook check reads 'Parts compared' (Layer 1) and 'Number as given'; the new 'Side by side' tree is skipped.
+- E6 (approved): `pipeline.run` re-reads every workbook with `check_workbook_lines` and stops with "Line check failed" if a line is missing.
+- Golden file now built through `pipeline.run` (Layer 1 + Layer 2, as-of 2026-12-03); Summary run time masked.
+
 ## Waiting / next
-- When C wires Layer 2 into the report: point `empty_phantom_physical_part` at the report's Anomalies table instead of `group_anomalies`.
-- If C renames sheets, update `ALL_LINES_SHEET` / `LAYER1_SHEETS` / `INACTIVE_SHEET` in `validation.py`; C should call `check_workbook_lines` from `pipeline.run` (E6). C regenerates the golden file.
+- Point `empty_phantom_physical_part` at the report's Anomalies table (C wires B's anomalies in) instead of calling `group_anomalies` directly.
 - Laptop: run `validate macola-load` on 4HTE-15-2NU-0K against its printed report, then fill `docs/VALIDATION.md`.
+- Note for whoever owns pipeline: `RunOptions.order_qty` defaults to 1.0, so the RawHeader order quantity (#5) is never used by the pipeline.

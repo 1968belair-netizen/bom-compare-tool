@@ -279,20 +279,20 @@ def test_workbook_check_catches_a_line_compared_twice(tmp_path, macola, sap, run
     def dup(ws):
         c = _col(ws, "SAP lines")
         ws.cell(2, c).value = f"{ws.cell(3, c).value or ws.cell(ws.max_row, c).value}"
-    _tamper(path, "Side by side", dup)
+    _tamper(path, "Parts compared", dup)
     res = v.check_workbook_lines(path, macola, sap)
     assert "SAP: every active part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
 
 
 def test_workbook_check_catches_a_changed_number_and_qty(tmp_path, macola, sap, run):
     path = write_workbook(run, tmp_path / "r.xlsx")
-    _tamper(path, "All lines", lambda ws: setattr(ws.cell(2, _col(ws, "Part as given")), "value", "X"))
+    _tamper(path, "All lines", lambda ws: setattr(ws.cell(2, _col(ws, "Number as given")), "value", "X"))
 
     def qty(ws):
         for r in range(2, ws.max_row + 1):
             if ws.cell(r, _col(ws, "Part")).value == "70000180":
                 ws.cell(r, _col(ws, "Macola qty")).value = 5
-    _tamper(path, "Side by side", qty)
+    _tamper(path, "Parts compared", qty)
     failed = [c for c, r, _ in v.check_workbook_lines(path, macola, sap).checks if r == "FAIL"]
     assert failed == ["Macola: numbers as given", "Macola: Layer 1 qty = sum of its lines"]
 
@@ -320,7 +320,7 @@ def test_workbook_check_catches_an_inactive_line_compared(tmp_path, macola, sap,
 
     def add(ws):
         ws.cell(ws.max_row + 1, _col(ws, "Macola lines")).value = str(first_inactive)
-    _tamper(path, "Side by side", add)
+    _tamper(path, "Parts compared", add)
     res = v.check_workbook_lines(path, macola, sap)
     assert "Macola: every active part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
 
@@ -367,3 +367,21 @@ def test_no_subprocess_in_validation_code():
     for name in ("validation.py", "validate.py"):
         text = (HERE.parent / "src" / "bom_compare" / name).read_text(encoding="utf-8")
         assert "subprocess" not in text
+
+
+def test_pipeline_runs_the_workbook_check(tmp_path, files, monkeypatch):
+    """E6: every pipeline run re-reads its workbook and stops if a line is missing."""
+    from bom_compare import pipeline
+
+    sap_path, macola_path, _ = files
+    opts = pipeline.RunOptions(sap_file=sap_path, macola_file=macola_path, model=syn.MACOLA_MODEL,
+                               as_of=syn.AS_OF, out=tmp_path / "ok.xlsx")
+    assert pipeline.run(opts).exists()
+
+    def broken(path, macola, sap):
+        res = v.CheckResult("x")
+        res.add("Macola: every input line in 'All lines' once", False, "missing [7]")
+        return res
+    monkeypatch.setattr(pipeline, "check_workbook_lines", broken)
+    with pytest.raises(pipeline.PipelineError, match="Line check failed"):
+        pipeline.run(opts)
