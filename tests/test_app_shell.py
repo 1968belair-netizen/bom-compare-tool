@@ -29,6 +29,7 @@ def _load(name):
 # ---------------------------------------------------------------- log and crash files
 
 def test_files_sit_next_to_the_exe_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.delenv("BOMCOMPARE_LOG_DIR", raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "BOMCompare.exe"))
     assert appfiles.app_dir() == tmp_path.resolve()
@@ -36,7 +37,22 @@ def test_files_sit_next_to_the_exe_when_frozen(monkeypatch, tmp_path):
 
 def test_source_run_logs_into_gitignored_local(monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.delenv("BOMCOMPARE_LOG_DIR", raising=False)
     assert appfiles.app_dir() == ROOT / "local"
+
+
+def test_log_dir_override(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("BOMCOMPARE_LOG_DIR", str(tmp_path))
+    assert appfiles.app_dir() == tmp_path
+
+
+def test_test_run_leaves_local_alone():
+    """Every test runs with logs in tmp (conftest); nothing may land in the repo's local\\ folder."""
+    import os
+
+    assert os.environ.get("BOMCOMPARE_LOG_DIR")
+    assert appfiles.app_dir() != ROOT / "local"
 
 
 def test_log_file_written(tmp_path):
