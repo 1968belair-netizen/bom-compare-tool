@@ -247,7 +247,7 @@ def test_form_builds_and_validates(files, tmp_path):
     try:
         from bom_compare.ui.form import BomCompareForm
 
-        form = BomCompareForm(root)
+        form = BomCompareForm(root, check_on_start=False)
         form.source.set(controller.SOURCE_FILE)
         form._on_source_change()
         form.on_compare()  # nothing chosen: shows a message, no crash, no job

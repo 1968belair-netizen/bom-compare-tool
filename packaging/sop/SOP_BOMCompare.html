@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOP: BOMCompare</title>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; color: #1b1b1b; line-height: 1.5; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  h2 { font-size: 19px; margin-top: 32px; border-bottom: 2px solid #1F4E78; padding-bottom: 4px; }
+  .sub { color: #555; margin-top: 0; }
+  .box { border-left: 5px solid #1E7B34; background: #F1F8F3; padding: 10px 14px; margin: 14px 0; }
+  .warn { border-left-color: #B3261E; background: #FCF1F0; }
+  img { max-width: 100%; border: 1px solid #bbb; margin: 8px 0 4px; }
+  figcaption { font-size: 13px; color: #555; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #1F4E78; color: white; }
+  code { background: #f2f2f2; padding: 1px 4px; }
+</style>
+</head>
+<body>
+<h1>SOP: BOMCompare (Macola vs SAP BOM check)</h1>
+<p class="sub">Standard operating procedure for running a comparison. Pictures use made-up test data.</p>
+
+<div class="box"><b>Safety:</b> BOMCompare is read-only. It never writes to Macola or SAP. It reads Macola with
+your own Windows login and reads the SAP export file you pick. It only writes the Excel report and its own log.</div>
+
+<h2>1. Install (once, and for each new version)</h2>
+<ol>
+  <li>Save <code>BOMCompare_&lt;date&gt;.zip</code> to your <b>Documents</b> folder.</li>
+  <li>Right-click the zip &gt; <b>Properties</b>. If there is an <b>Unblock</b> box, tick it, click <b>OK</b>.</li>
+  <li>Right-click the zip &gt; <b>Extract All...</b> &gt; <b>Extract</b>.</li>
+  <li>Open the <b>BOMCompare</b> folder and double-click <b>BOMCompare.exe</b>.</li>
+  <li>If Windows says <i>Windows protected your PC</i>: click <b>More info</b>, then <b>Run anyway</b> (approved by IT).</li>
+</ol>
+<p>For a new version: close BOMCompare, delete the old BOMCompare folder, and repeat these steps. Your reports are kept.</p>
+
+<h2>2. Check the connection bar</h2>
+<p>The bar at the top shows whether Macola is connected.</p>
+<figure><img src="images/01_start_connected.png" alt="Form with a green bar: Connected to Macola as DOMAIN\your.name">
+<figcaption>Green: connected (read-only) as your Windows user. Ready to use.</figcaption></figure>
+<figure><img src="images/02_not_connected.png" alt="Form with a red bar showing why Macola is not connected">
+<figcaption>Red: not connected, with the reason. Click the red bar to check again. See section 5.</figcaption></figure>
+
+<h2>3. Run a comparison</h2>
+<ol>
+  <li><b>Macola BOM:</b> type the start of the model number, click <b>Search</b>, click the model in the list.
+      (Without a connection: choose <b>Macola file</b> and pick a saved query result.)</li>
+  <li><b>As-of date:</b> leave today's date, or type another date as <code>YYYY-MM-DD</code>.</li>
+  <li><b>SAP export:</b> click <b>Browse...</b> and pick the production-order export (<code>.xlsx</code>).</li>
+  <li><b>Previous report</b> (optional): an earlier report, to reuse its cross-reference, overrides and unit map.</li>
+  <li><b>SAP order qty:</b> leave blank to use the quantity from the SAP export.</li>
+  <li>Click <b>Compare</b>. The window stays usable; the line under the buttons shows progress.</li>
+</ol>
+<figure><img src="images/03_search_and_files.png" alt="Model TST-100-SYN picked from the search list and an SAP export chosen">
+<figcaption>Model picked from the list and SAP export chosen.</figcaption></figure>
+
+<h2>4. Open the report</h2>
+<p>When the line says <b>Done</b>, click <b>Open output folder</b> and open the newest
+<code>BOM_compare_...xlsx</code>. Start with the <b>Summary</b> sheet.</p>
+<figure><img src="images/04_done.png" alt="Comparison finished, Open output folder button enabled">
+<figcaption>Finished. The report is in <i>Documents\BOM Comparison Output</i> unless you chose another folder.</figcaption></figure>
+<div class="box warn">Until the validation checklist is signed off, every report says <b>"Not validated: not for management"</b>.
+Do not forward reports to management before then.</div>
+
+<h2>5. If something goes wrong</h2>
+<table>
+  <tr><th>You see</th><th>Do this</th></tr>
+  <tr><td>Red bar: <i>config.local.ini not found</i></td><td>The file must be next to BOMCompare.exe. Ask Jacob for it.</td></tr>
+  <tr><td>Red bar: <i>ODBC driver ... is not installed</i></td><td>Ask IT to install the Microsoft ODBC Driver for SQL Server named in the message.</td></tr>
+  <tr><td>Red bar: <i>Login failed</i> or <i>permission</i></td><td>Ask IT for read access to Macola.</td></tr>
+  <tr><td><i>Is it open in Excel?</i></td><td>Close the report in Excel and click Compare again.</td></tr>
+  <tr><td>Any other error, or a box saying BOMCompare hit an unexpected error</td>
+      <td>Open <code>bomcompare_log.txt</code> (in the BOMCompare folder) in Notepad and send the <b>last 30 lines</b> to Jacob.
+          If <code>bomcompare_crash.txt</code> exists, send it too.</td></tr>
+</table>
+</body>
+</html>

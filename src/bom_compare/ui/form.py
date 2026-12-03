@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import queue
+import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -20,13 +21,15 @@ from tkinter import filedialog, ttk
 from bom_compare import __version__
 
 from . import backend, controller
+from .appfiles import log
 
 POLL_MS = 150
+BANNER_COLORS = {True: ("#1E7B34", "white"), False: ("#B3261E", "white"), None: ("#6B6B6B", "white")}
 PAD = {"padx": 6, "pady": 3}
 
 
 class BomCompareForm(ttk.Frame):
-    def __init__(self, master: tk.Tk):
+    def __init__(self, master: tk.Tk, check_on_start: bool = True):
         super().__init__(master, padding=10)
         self.master = master
         self.worker = controller.Worker()
@@ -45,11 +48,42 @@ class BomCompareForm(ttk.Frame):
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
+        self.banner_ok: bool | None = None
+        self.banner = tk.Label(master, anchor="w", padx=10, pady=6, font=("Segoe UI", 10, "bold"))
+        self.banner.grid(row=0, column=0, sticky="ew")
+        self.banner.bind("<Button-1>", lambda _e: self.check_connection())
         self._build()
         self._on_source_change()
-        self.grid(sticky="nsew")
+        self.grid(row=1, column=0, sticky="nsew")
         master.columnconfigure(0, weight=1)
-        master.rowconfigure(0, weight=1)
+        master.rowconfigure(1, weight=1)
+        self.set_banner(None, "Checking the Macola connection...")
+        if check_on_start:
+            self.after(100, self.check_connection)
+
+    # ------------------------------------------------------------ banner
+    def set_banner(self, ok: bool | None, text: str) -> None:
+        self.banner_ok = ok
+        bg, fg = BANNER_COLORS[ok]
+        suffix = "   (click to check again)" if ok is False else ""
+        self.banner.configure(text=text + suffix, bg=bg, fg=fg)
+
+    def check_connection(self):
+        """Run the startup check on its own thread (a slow server must not freeze the window)."""
+        import threading
+
+        from .startup import check_and_log
+
+        self.set_banner(None, "Checking the Macola connection...")
+
+        def work():
+            b = check_and_log()
+            try:
+                self.after(0, lambda: self.set_banner(b.ok, b.text))
+            except (RuntimeError, tk.TclError):  # window closed meanwhile
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ layout
     def _build(self) -> None:
@@ -195,6 +229,9 @@ class BomCompareForm(ttk.Frame):
             self.status.set(str(exc))
             return
         self._job = "compare"
+        log.info("Compare: SAP=%s Macola=%s as_of=%s previous=%s out=%s", Path(opts.sap_file).name,
+                 opts.live_model or (Path(opts.macola_file).name if opts.macola_file else ""),
+                 opts.as_of, Path(opts.previous_report).name if opts.previous_report else "", opts.out)
         self._set_details("")
         self._busy(True, "Comparing... this can take a minute.")
         controller.attach_progress(opts, self.worker.progress)
@@ -215,17 +252,20 @@ class BomCompareForm(ttk.Frame):
             self.after(POLL_MS, self._poll)
             return
         if msg.kind == "progress":
+            log.info("  %s", msg.payload)
             self.status.set(msg.payload)
             self.after(POLL_MS, self._poll)
             return
         job, self._job = self._job, None
         if msg.kind == "error":
             short, tb = msg.payload
+            log.error("%s failed: %s\n%s", job, short, tb.rstrip())
             self._busy(False, f"Error: {short}")
             self._set_details(tb)
             return
         if job == "search":
             self._models = list(msg.payload)
+            log.info("Search '%s': %d model(s)", self.prefix.get().strip(), len(self._models))
             self.lb_models.delete(0, "end")
             for number, desc in self._models:
                 self.lb_models.insert("end", f"{number}   {desc}")
@@ -233,14 +273,26 @@ class BomCompareForm(ttk.Frame):
                        if self._models else "No models found for that prefix.")
         else:
             self._last_output = Path(msg.payload)
+            log.info("Compare done: %s", self._last_output)
             self.b_open.configure(state="normal")
             self._busy(False, f"Done. Report: {self._last_output}")
             self._set_details(f"Wrote {self._last_output}")
 
 
 def launch() -> None:
+    from tkinter import messagebox
+
+    from .appfiles import install_crash_handlers
+
     root = tk.Tk()
-    root.title(f"BOM Comparison Tool {__version__}: Macola vs SAP")
-    root.minsize(720, 560)
+    root.title(f"BOMCompare {__version__}: Macola vs SAP (read-only)")
+    root.minsize(760, 600)
+
+    def show(message):
+        messagebox.showerror("BOMCompare", message, parent=root)
+
+    install_crash_handlers(show=lambda m: root.after(0, lambda: show(m)))
+    # Errors inside button handlers go through Tk, not sys.excepthook:
+    root.report_callback_exception = lambda *exc: sys.excepthook(*exc)
     BomCompareForm(root)
     root.mainloop()

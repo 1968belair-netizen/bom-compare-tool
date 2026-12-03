@@ -2,7 +2,9 @@
 
     python packaging\\build.py
 
-Result: dist\\BOMCompare\\BOMCompare.exe plus its _internal folder.
+Result: dist\\BOMCompare\\ with BOMCompare.exe, _internal\\, README_BOMCompare.txt,
+SOP_BOMCompare.html and images\\ (same layout as RMA Tools). No config.local.ini:
+that is added only by build_release.py on the laptop.
 One-folder (not one-file) on purpose: one-file unpacks into %TEMP% on every start,
 which endpoint protection such as SentinelOne tends to block. UPX is off for the
 same reason. PyInstaller runs in this Python process; no subprocess is used.
@@ -43,12 +45,44 @@ def pyinstaller_args() -> list[str]:
     return args
 
 
-def main() -> int:
+DIST = ROOT / "dist" / APP_NAME
+SHIP_FILES = [  # (source, name in the app folder)
+    (ROOT / "packaging" / f"README_{APP_NAME}.txt", f"README_{APP_NAME}.txt"),
+    (ROOT / "packaging" / "sop" / f"SOP_{APP_NAME}.html", f"SOP_{APP_NAME}.html"),
+]
+
+
+def assemble(folder: Path = DIST, images: Path | None = None) -> None:
+    """Put the README, the SOP and its screenshots next to the exe (RMA Tools layout)."""
+    import shutil
+
+    for src, name in SHIP_FILES:
+        shutil.copy2(src, folder / name)
+    target = folder / "images"
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir()
+    for png in sorted(Path(images or ROOT / "build" / "sop_images").glob("*.png")):
+        shutil.copy2(png, target / png.name)
+
+
+def build() -> Path:
+    """Screenshots, PyInstaller one-folder build, then README/SOP/images. Returns dist\\BOMCompare."""
     import PyInstaller.__main__
 
+    sys.path.insert(0, str(ROOT / "packaging"))
+    import make_screenshots
+
+    shots = ROOT / "build" / "sop_images"
+    make_screenshots.make(shots)
     PyInstaller.__main__.run(pyinstaller_args())
-    exe = ROOT / "dist" / APP_NAME / f"{APP_NAME}.exe"
-    print(f"Built {exe}" if exe.exists() else f"Build finished; look in {ROOT / 'dist' / APP_NAME}")
+    assemble(DIST, shots)
+    return DIST
+
+
+def main() -> int:
+    folder = build()
+    print(f"Built {folder / (APP_NAME + '.exe')}")
     return 0
 
 

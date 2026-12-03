@@ -1,26 +1,19 @@
 # D. Windows form and packaging: where I left off
 
-Branch `claude/project-thread-u7tkk7`. Owns `src/bom_compare/ui/`, `packaging/`, `.github/workflows/build.yml`,
-`requirements-build.txt`, `tests/test_ui.py`, `docs/INSTALL.md` (plus section D of `docs/questions.md`).
+PR #4 (form, one-folder build) is merged. Branch `claude/project-thread-u7tkk7` now ships it the RMA Tools way.
 
-## Done
-- Form (`ui/form.py`): live model search + pick list, or Macola file; as-of date (default today); SAP file;
-  optional previous report; order qty; output folder; Compare; Open output folder (`os.startfile`).
-- Logic without widgets (`ui/controller.py`): input checks with plain messages, worker thread + queue,
-  friendly errors. Tested anywhere; widget test runs on Windows CI.
-- `ui/backend.py`: imports `pipeline.RunOptions/run` (C) if present, else an interim pipeline on current main.
-  Package A is on main: live search uses `macola_sql.search_models`, live load uses `macola_sql.load_model(model, as_of)`,
-  file load passes `as_of` to `load_macola_frame`. Without `config.local.ini` the form shows A's plain error.
-- `--self-test` (`ui/selftest.py`): synthetic run through the same worker path, writes `self_test.log`.
-- `packaging/build.py`: PyInstaller in-process, `--onedir --windowed --noupx`, bundles `synthetic_boms`, `sql/` (when on main) and pyodbc for Package A.
-- `.github/workflows/build.yml`: build on windows-latest, run exe `--self-test`, upload zip artifact.
-- No-subprocess test (AST scan of `src/` and `packaging/`).
-
-## Now
-A, B, C are on main. The interim stub is gone: the form calls `pipeline.run(RunOptions)` with a progress
-callback and `pipeline.search_models(prefix)`. Self-test expects Summary, Side by side, Run info.
+## Done in the packaging PR
+- Green/red Macola banner at the top of the form (`ui/startup.py`): one read-only `SELECT SUSER_SNAME()`;
+  red shows the reason (no config, placeholders, ODBC driver missing, server unreachable). Click to re-check.
+- `bomcompare_log.txt` (rotating, 1 MB x 3) and `bomcompare_crash.txt` next to the exe (`ui/appfiles.py`);
+  `local\` when run from source. Crash handlers for the main thread, worker threads and Tk callbacks.
+- Folder layout: BOMCompare.exe, _internal\, README_BOMCompare.txt, SOP_BOMCompare.html, images\.
+- `packaging/make_screenshots.py` takes the SOP pictures on every build (fake values, Pillow ImageGrab).
+- `packaging/check_folder.py`: asInvoker manifest, no UPX sections, README/SOP/images, config present/absent.
+- Actions artifact `BOMCompare-windows-test` (no config). `packaging/build_release.py` for the laptop:
+  config check, build, copy config, folder check, `output\BOMCompare_<yyyymmdd>.zip`.
+- `docs/INSTALL.md` rewritten to the RMA Tools steps.
 
 ## Next (laptop)
-1. Download the `BOMCompare-windows` zip from the latest green build on main (docs/INSTALL.md, section A).
-2. Put `config.local.ini` next to `BOMCompare.exe`, run `--self-test`, then search a real model prefix in the form.
-3. If SentinelOne blocks the exe, send the alert to IT (no workaround).
+1. `python packaging\build_release.py`, unzip to Documents, run; report whether SentinelOne or SmartScreen blocked anything.
+2. Compare README_BOMCompare.txt with README_RMA_Tools.txt; adjust wording if jacob wants it closer.

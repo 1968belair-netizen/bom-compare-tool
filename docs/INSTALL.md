@@ -1,66 +1,76 @@
-# Installing the BOM Comparison Tool on Windows
+# Installing BOMCompare on Windows
 
-The tool is a folder with `BOMCompare.exe` in it. Nothing is installed into Windows,
-there is no installer, and it never writes to Macola or SAP.
+BOMCompare ships the same way as RMA Tools: a PyInstaller one-folder app (Python 3.12, tkinter + pyodbc,
+no UPX, manifest asInvoker, no installer), distributed as a zip. It never writes to Macola or SAP.
 
-## A. Get the app (packaged, recommended)
+The folder looks like this:
 
-1. Open <https://github.com/1968belair-netizen/bom-compare-tool/actions/workflows/build.yml> and sign in to GitHub.
-2. Click the newest run with a green check on the `main` branch.
-3. Scroll to **Artifacts** and click **BOMCompare-windows**. A zip downloads.
-4. Open your Downloads folder, right-click the zip, choose **Properties**. If you see an **Unblock** box at the bottom, tick it and click **OK**.
-5. Right-click the zip, choose **Extract All...**, and extract it to
-   `C:\Users\jpopphan\Documents\BOM Comparison Tool\app`.
-   You now have `...\app\BOMCompare\BOMCompare.exe` and a folder `_internal` next to it. Keep them together.
-6. For live Macola (once that part is merged): copy your `config.local.ini` into the same folder as `BOMCompare.exe`.
-   Never put `config.local.ini` in the repository.
-7. Double-click `BOMCompare.exe`. Optional: right-click it, **Send to > Desktop (create shortcut)**.
+```
+BOMCompare\
+  BOMCompare.exe
+  _internal\
+  README_BOMCompare.txt
+  SOP_BOMCompare.html
+  images\
+  config.local.ini        (release zip only)
+  bomcompare_log.txt      (created when it runs)
+  bomcompare_crash.txt    (only after an unexpected error)
+```
 
-If SentinelOne or Windows SmartScreen stops it, do not try to get around it. Send the alert text to IT
-and ask them to allow the folder `...\app\BOMCompare\`. The app is built as a plain folder (no one-file
-unpacking into %TEMP%, no UPX compression, no subprocess calls) to keep this unlikely.
+## A. Install for users (release zip)
 
-### Check a fresh install
+1. Save `BOMCompare_<yyyymmdd>.zip` to your **Documents** folder.
+2. Right-click the zip > **Properties**. If there is an **Unblock** box at the bottom, tick it and click **OK**.
+3. Right-click the zip > **Extract All...** > **Extract**.
+4. Open the extracted **BOMCompare** folder and double-click **BOMCompare.exe**.
+5. If Windows shows **Windows protected your PC**: click **More info**, then **Run anyway** (accepted by IT).
+6. Check the bar at the top: **green** = connected to Macola as your Windows user; **red** = not connected, with the reason.
+7. Step-by-step use with pictures: open `SOP_BOMCompare.html` in the same folder.
+8. Problems: send the last 30 lines of `bomcompare_log.txt` (and `bomcompare_crash.txt` if it exists) to Jacob.
 
-1. Open the **Start** menu, type `cmd`, press **Enter**.
-2. Run (one line):
+Updating: close BOMCompare, delete the old BOMCompare folder, repeat steps 1 to 5. Reports are kept
+(they are in `Documents\BOM Comparison Output`).
 
-   ```
-   "%USERPROFILE%\Documents\BOM Comparison Tool\app\BOMCompare\BOMCompare.exe" --self-test --out "%USERPROFILE%\Documents\BOM Comparison Output\selftest"
-   ```
-3. Open `Documents\BOM Comparison Output\selftest\self_test.log`. The last line should be `PASSED`.
-   This uses fake (synthetic) data only.
+## B. Make the release zip (Jacob's laptop, Claude Code)
 
-## B. Use the form
+Run in the repository folder. Needs `config.local.ini` filled in, in the repository folder.
 
-1. **Macola BOM**: either
-   - **Live Macola**: type the start of the model number (for example `4HTE`), click **Search**, click the model in the list; or
-   - **Macola file**: click **Browse...** and pick a saved Macola query result (`.csv` or `.xlsx`).
-2. **As-of date**: leave today's date, or type another date as `YYYY-MM-DD`.
-3. **SAP export**: click **Browse...** and pick the production-order export (`.xlsx` with the `RawData` sheet).
-4. **Previous report** (optional): pick an earlier report to reuse its cross-reference, overrides and unit map.
-5. **SAP order qty**: leave it blank to use the quantity in the SAP export (or 1). Type a number only to override it.
-6. **Output folder**: defaults to `Documents\BOM Comparison Output`.
-7. Click **Compare**. The window stays usable while it works. When it says **Done**, click **Open output folder**.
-8. If something is wrong, the message under the buttons says what, and the box below shows details to send to Claude.
+```
+git pull
+python -m pip install -r requirements-build.txt
+python packaging\build_release.py
+```
 
-## C. Update to a newer build
+1. It takes the SOP screenshots (fake data; a window flashes for a few seconds), builds `dist\BOMCompare\`,
+   copies `config.local.ini` into it, checks the folder, and writes `output\BOMCompare_<yyyymmdd>.zip`.
+2. `output\` and `dist\` are gitignored. Never commit or upload the zip: it contains `config.local.ini`.
+3. Install it yourself with section A, then run the quick check in section D.
 
-1. Close the app.
-2. Delete the old `...\app\BOMCompare` folder (keep `config.local.ini` somewhere first).
-3. Repeat section A steps 1 to 6.
+## C. Test build from GitHub Actions (no config, for checking only)
 
-## D. Run from source (for Claude Code on the laptop)
+1. Open <https://github.com/1968belair-netizen/bom-compare-tool/actions/workflows/build.yml>.
+2. Click the newest green run on `main`, scroll to **Artifacts**, download **BOMCompare-windows-test**.
+3. The zip inside is `BOMCompare_test_<commit>.zip`. Install it with section A.
+   The bar is red (`config.local.ini not found`) because the test build has no config; a saved Macola file still works.
 
-1. Install Python 3.12 from <https://www.python.org/downloads/windows/> (tick **Add python.exe to PATH**).
-2. In a terminal, in the repository folder:
+## D. Quick check of any install
 
-   ```
-   python -m venv .venv
-   .venv\Scripts\activate
-   python -m pip install -r requirements-dev.txt
-   set PYTHONPATH=src
-   python -m bom_compare.ui
-   ```
-3. To build the app folder yourself: `python -m pip install -r requirements-build.txt` then `python packaging\build.py`.
-   The result is `dist\BOMCompare\`.
+Open a Command Prompt in the BOMCompare folder and run:
+
+```
+BOMCompare.exe --self-test --out "%USERPROFILE%\Documents\BOM Comparison Output\selftest"
+```
+
+Open `self_test.log` in that folder. The last line should be `PASSED`. Made-up test data only.
+
+## E. Run from source (Claude Code on the laptop)
+
+```
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements-dev.txt
+set PYTHONPATH=src
+python -m bom_compare.ui
+```
+
+From source, `bomcompare_log.txt` and `bomcompare_crash.txt` go to `local\` (gitignored).
