@@ -41,11 +41,20 @@ SAP_PLANT = "9999"
 SAP_ORDER = "90000001"
 SAP_FILE_NAME = f"{MACOLA_MODEL}_BoM_{SAP_MATERIAL[-9:]}_{SAP_PLANT}_20261203.xlsx"
 
-_HEADERS_FILE = Path(__file__).resolve().parent / "sap_rawdata_headers.txt"
-# The 37 real RawData headers, in order (headers only; checked on the laptop 2026-12-03).
+# The 37 real RawData headers, in order (checked on the laptop 2026-12-03).
+# Kept inline so the packaged app's --self-test needs no data file;
+# tests/test_sap_loader.py checks it equals sap_rawdata_headers.txt.
 SAP_RAWDATA_HEADERS = [
-    line.strip() for line in _HEADERS_FILE.read_text(encoding="utf-8").splitlines()
-    if line.strip() and not line.startswith("#")
+    "BOM Item", "Material", "Material Description", "Requirement Quantity",
+    "Base Unit of Measure", "Item Category", "Activity", "Plant",
+    "Storage Location", "Bulk material", "Backflush", "Phantom item",
+    "Sequence", "Batch", "Change indicator", "Change process type",
+    "Change Number", "Alternative Item", "Special stock indic.", "Direct procurement",
+    "Item Deleted", "Co-product", "Discontinuation Type", "Batch key",
+    "Indicator: Additional component text", "Confirmed Quantity", "Quantity withdrawn", "Requirements date",
+    "Time qty required", "Item number of reservation", "Purch. Order Exists", "Purchase Requisition",
+    "Item of requisition", "Order level", "Order path", "Reservation/Purc.req",
+    "Sort String",
 ]
 assert len(SAP_RAWDATA_HEADERS) == 37
 
