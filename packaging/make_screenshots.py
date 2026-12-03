@@ -35,7 +35,12 @@ def _grab(root, path: Path) -> None:
     root.update()
     x, y = root.winfo_rootx(), root.winfo_rooty()
     w, h = root.winfo_width(), root.winfo_height()
-    ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(path)
+    img = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+    colors = img.convert("RGB").getcolors(maxcolors=1_000_000) or []
+    if w < 600 or h < 400 or len(colors) < 20:  # a blank or black grab means no visible desktop
+        raise RuntimeError(f"Screenshot {path.name} looks empty ({w}x{h}, {len(colors)} colours)")
+    img.save(path)
+    print(f"{path.name}: {w}x{h}, {len(colors)} colours")
 
 
 def make(out: Path) -> list[Path]:
