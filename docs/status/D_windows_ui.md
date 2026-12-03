@@ -16,9 +16,11 @@ Branch `claude/project-thread-u7tkk7`. Owns `src/bom_compare/ui/`, `packaging/`,
 - `.github/workflows/build.yml`: build on windows-latest, run exe `--self-test`, upload zip artifact.
 - No-subprocess test (AST scan of `src/` and `packaging/`).
 
-## After C and A merge (D merges last)
-1. Rebase on main. `backend.PIPELINE_IS_STUB` should become False; delete `_stub_run` and the stub `RunOptions`.
-2. Check the live search in the form on the laptop (only the laptop has Macola).
-3. Check the packaged exe finds `config.local.ini` next to it on the laptop (A already looks there).
-4. If C's report drops or renames "Run info", update `selftest.EXPECTED_SHEETS`.
-5. `test_live_model_goes_through_macola_sql` patches `macola_sql.load_model`; if C imports it with `from ... import`, patch C's name instead.
+## Now
+A, B, C are on main. The interim stub is gone: the form calls `pipeline.run(RunOptions)` with a progress
+callback and `pipeline.search_models(prefix)`. Self-test expects Summary, Side by side, Run info.
+
+## Next (laptop)
+1. Download the `BOMCompare-windows` zip from the latest green build on main (docs/INSTALL.md, section A).
+2. Put `config.local.ini` next to `BOMCompare.exe`, run `--self-test`, then search a real model prefix in the form.
+3. If SentinelOne blocks the exe, send the alert to IT (no workaround).

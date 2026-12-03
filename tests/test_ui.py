@@ -172,11 +172,22 @@ def test_worker_refuses_second_job_while_busy():
     w.join(timeout=10)
 
 
-def test_live_search_reports_when_not_built():
-    if backend.LIVE_MACOLA_AVAILABLE:
-        pytest.skip("macola_sql is present")
-    with pytest.raises(backend.NotAvailableError, match="Macola file"):
-        backend.search_models("4HTE")
+def test_live_search_without_config_is_a_plain_error(monkeypatch, tmp_path):
+    """No config.local.ini: a message for the form, not a crash. Never touches a real server."""
+    from bom_compare import macola_sql
+
+    monkeypatch.setattr(macola_sql, "find_config", lambda *a, **k: None)
+    monkeypatch.chdir(tmp_path)
+    w = controller.Worker()
+    w.start(backend.search_models, "4HTE")
+    w.join(timeout=30)
+    msg = w.messages.get_nowait()
+    assert msg.kind == "error"
+    assert "config.local.ini" in msg.payload[0]
+
+
+def test_form_uses_the_real_pipeline():
+    assert backend.PIPELINE_IS_STUB is False and backend.RunOptions.__module__ == "bom_compare.pipeline"
 
 
 def test_run_options_has_contract_fields():

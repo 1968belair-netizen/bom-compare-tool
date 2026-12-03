@@ -235,8 +235,7 @@ class BomCompareForm(ttk.Frame):
             self._last_output = Path(msg.payload)
             self.b_open.configure(state="normal")
             self._busy(False, f"Done. Report: {self._last_output}")
-            stub = " (interim pipeline until the full report lands)" if backend.PIPELINE_IS_STUB else ""
-            self._set_details(f"Wrote {self._last_output}{stub}")
+            self._set_details(f"Wrote {self._last_output}")
 
 
 def launch() -> None:

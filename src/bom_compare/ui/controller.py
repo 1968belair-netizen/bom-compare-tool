@@ -102,8 +102,7 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
 
 def friendly_error(exc: BaseException) -> str:
     """One plain line for the form; the full traceback goes to the details box."""
-    if isinstance(exc, (InputError, backend.NotAvailableError)) or type(exc).__name__ in (
-            "PipelineError", "MacolaConfigError"):
+    if isinstance(exc, (InputError, backend.PipelineError)) or type(exc).__name__ == "MacolaConfigError":
         return str(exc)
     if isinstance(exc, PermissionError):
         return f"Windows refused access to a file. Is it open in Excel? ({exc})"

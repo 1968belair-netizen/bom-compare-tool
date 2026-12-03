@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import backend, controller
 
-EXPECTED_SHEETS = {"Run info"}
+EXPECTED_SHEETS = {"Summary", "Side by side", "Run info"}
 
 
 def _synthetic_module():
@@ -37,7 +37,7 @@ def _synthetic_module():
 
 def run_self_test(out_folder: Path | None = None) -> tuple[bool, list[str]]:
     log: list[str] = [f"Self-test at {_dt.datetime.now():%Y-%m-%d %H:%M:%S}",
-                      f"Pipeline: {'stub (Package C not merged)' if backend.PIPELINE_IS_STUB else 'pipeline.run'}",
+                      "Pipeline: pipeline.run",
                       f"Live Macola search in build: {'yes' if backend.LIVE_MACOLA_AVAILABLE else 'no'}"]
     out_folder = Path(out_folder) if out_folder else Path(tempfile.mkdtemp(prefix="bom_selftest_"))
     ok = False
