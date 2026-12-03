@@ -237,6 +237,8 @@ EXPECTED_STATUS = {
     "70000106": "Missing in SAP", "70000111": "Missing in SAP", "70000112": "Missing in SAP",
     "70000161": "Missing in SAP", "70000190": "Missing in SAP", "70000196": "Missing in SAP",
     "70000102": "Missing in Macola", "70000107": "Missing in Macola", "70000110": "Missing in Macola",
-    "70800200": "Missing in Macola", "70000301": "Missing in Macola", "70000311": "Missing in Macola",
+    "70800200": "Missing in Macola",
+    # 70000301 / 70000311 sit under the other-model housings TST-200 / TST-300 (order issue):
+    # not compared, one High "Other-model phantom (order issue)" finding per housing instead.
     "70000401": "Missing in Macola", "70000411": "Missing in Macola",
 }
