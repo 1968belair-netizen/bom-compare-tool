@@ -52,17 +52,17 @@ CHECK_COLUMNS = ["Check", "Result", "Detail"]
 # Absolute qty tolerance for printed reports, which round (e.g. 0.085 shown for 0.0850).
 PRINTED_QTY_TOLERANCE = 0.0005
 
-# Printed-report export headers (9.6.7). PLACEHOLDER aliases until a real export
-# is seen on the laptop; headers are matched case- and space-insensitively.
-# If no header matches, the columns are read by position in this order.
-PRINTED_COLUMNS = {
-    "level": ["level", "lvl", "lev"],
-    "item": ["item", "item no", "item_no", "item number", "component", "comp_item_no"],
-    "description": ["description", "description 1", "desc 1", "desc_1", "item_desc_1", "desc"],
-    "qty": ["extended qty", "qty extended", "qty_extended", "ext qty", "qty", "quantity"],
-    "unit": ["unit", "uom", "um", "u/m", "mfg_uom"],
-}
-PRINTED_POSITIONS = ["level", "item", "description", "qty", "unit"]
+# Macola printed indented BOM report saved to Excel (layout confirmed on the laptop
+# 2026-12-03, tests/fixtures/macola_printed_report_headers.txt). The header row is
+# shifted against the data, so columns are read BY POSITION, never by header text:
+#   A level (leading spaces)  B item, dash-less (Excel may make it a number)
+#   C description 1           D extended qty per top model   E unit (BOM line unit)
+#   F always 0                G 'A' on level 2+               H stocked_fg
+#   I bulk_issue_fg           J 8-char display item           K blank
+#   L item again
+# Non-data rows (header, blank, model line, 'Item Revision', footers) have no
+# whole-number level in column A and are skipped.
+PRINTED_POSITIONS = {"level": 0, "item": 1, "description": 2, "qty": 3, "unit": 4, "item_again": 11}
 
 # Run-info rows whose values change on every run; masked in golden snapshots.
 VOLATILE_RUN_INFO = {"Run at", "Tool version"}
@@ -114,32 +114,40 @@ def _norm_desc(text) -> str:
 # ------------------------------------------------------------ 1. Macola vs printed report
 
 def read_printed_report(frame: pd.DataFrame) -> pd.DataFrame:
-    """Printed-report export -> level, item (dash-less), description, qty (extended), unit, row."""
-    by_key = {header_key(c): c for c in frame.columns}
-    cols = {}
-    for internal, aliases in PRINTED_COLUMNS.items():
-        for alias in aliases:
-            if header_key(alias) in by_key:
-                cols[internal] = by_key[header_key(alias)]
-                break
-    if len(cols) < len(PRINTED_COLUMNS):
-        if len(frame.columns) < len(PRINTED_POSITIONS):
-            raise ValueError(f"Printed report needs columns {PRINTED_POSITIONS}; found {list(frame.columns)}")
-        cols = dict(zip(PRINTED_POSITIONS, frame.columns))
+    """Printed-report sheet (read with header=None) -> level, item, description, qty, unit, row.
+
+    `row` is the Excel row number. Item numbers are matched without dashes and,
+    when all digits, without leading zeros (Excel drops them).
+    """
+    if frame.shape[1] < 5:
+        raise ValueError(f"Printed report needs at least 5 columns (A-E); found {frame.shape[1]}")
     rows = []
-    for i, (_, r) in enumerate(frame.iterrows()):
-        item = to_text(r[cols["item"]])
-        if not item:
-            continue  # blank / page-break rows
+    for i, values in enumerate(frame.itertuples(index=False, name=None)):
+        level_text = to_text(values[PRINTED_POSITIONS["level"]])
+        item = to_text(values[PRINTED_POSITIONS["item"]])
+        if not level_text.isdigit() or int(level_text) < 1 or not item:
+            continue  # header, blank, model line, 'Item Revision', footer
+        again = to_text(values[PRINTED_POSITIONS["item_again"]]) if frame.shape[1] > 11 else ""
         rows.append({
-            "row": i + 2,
-            "level": int(to_number(r[cols["level"]])),
+            "row": i + 1,
+            "level": int(level_text),
             "item": normalize_part(item, strip_dashes=True),
-            "description": to_text(r[cols["description"]]),
-            "qty": to_number(r[cols["qty"]]),
-            "unit": normalize_unit(r[cols["unit"]]),
+            "description": to_text(values[PRINTED_POSITIONS["description"]]),
+            "qty": to_number(values[PRINTED_POSITIONS["qty"]]),
+            "unit": normalize_unit(values[PRINTED_POSITIONS["unit"]]),
+            "item_again": normalize_part(again, strip_dashes=True),
         })
-    return pd.DataFrame(rows, columns=["row", "level", "item", "description", "qty", "unit"])
+    return pd.DataFrame(rows, columns=["row", "level", "item", "description", "qty", "unit", "item_again"])
+
+
+def read_printed_file(path) -> pd.DataFrame:
+    """Read the first sheet of a printed-report export as text, no header row."""
+    path = Path(path)
+    if path.suffix.lower() == ".csv":
+        frame = pd.read_csv(path, header=None, dtype=str, keep_default_na=False)
+    else:
+        frame = pd.read_excel(path, sheet_name=0, header=None, dtype=str)
+    return read_printed_report(frame)
 
 
 def compare_macola_to_printed(
@@ -188,6 +196,11 @@ def compare_macola_to_printed(
         n = int((table["Status"] == status).sum())
         ok = None if status in (MATCH, EXPLAINED_DESC, EXPLAINED_DATE) else n == 0
         res.add(status, ok, f"{n} line(s)")
+    if "item_again" in printed:
+        clash = [f"row {r.row}" for r in printed.itertuples()
+                 if r.item_again and _match_key(r.item_again) != _match_key(r.item)]
+        res.add("Printed item columns B and L agree", not clash,
+                f"{len(clash)} row(s) differ" + (": " + ", ".join(clash[:10]) if clash else ""))
     res.add("Every line accounted for", _accounted(table, set(active["line_id"].astype(int)), len(printed)),
             "each SQL and printed line appears exactly once in the table")
     return res
@@ -387,8 +400,10 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
 
     - 'All lines' lists every input line of each side exactly once, with the
       number exactly as given in the input.
-    - Every part line (no components) is in Layer 1 exactly once, or on the
-      'Inactive in Macola' sheet if that sheet exists and lists it.
+    - Every active part line (active, no active line under it) is compared in
+      Layer 1 exactly once (plan 9.6.3).
+    - Every inactive line is marked inactive on 'All lines', is not compared, and
+      is on the 'Inactive in Macola' sheet once if that sheet exists.
     - Each Layer 1 quantity equals the sum of the listed lines' extended quantities.
     """
     res = CheckResult("No silent drops (workbook read back)")
@@ -422,17 +437,39 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
         wrong = [i for i, given in zip(ids, listed["Part as given"]) if to_text(given) != to_text(raw_by_id.get(i))]
         res.add(f"{name}: numbers as given", not wrong, f"{len(wrong)} line(s) differ" + _ids_note(lines=wrong))
 
-        leaves = set(lines.loc[~lines["has_children"].astype(bool), "line_id"].astype(int))
+        # Plan 9.6.3: only active lines are compared. A part line is an active line with
+        # no ACTIVE line under it (so a group whose components all ended is compared itself).
+        inactive_mask = lines["is_inactive"].astype(bool) if "is_inactive" in lines else pd.Series(False, index=lines.index)
+        active = lines[~inactive_mask]
+        active_parents = {int(p) for p in active["parent_line_id"] if p is not None and not pd.isna(p)}
+        leaves = set(active["line_id"].astype(int)) - active_parents
+        inactive_ids = set(lines.loc[inactive_mask, "line_id"].astype(int))
         refs = [int(x) for cell in layer1[ref_col] if to_text(cell) for x in to_text(cell).split(",")]
-        if inactive_sheet is not None and "Line" in inactive_sheet and "Source" in inactive_sheet:
-            inact = inactive_sheet[inactive_sheet["Source"].fillna(name) == name]
-            refs += [int(x) for x in inact["Line"] if to_text(x)]
         dupes = sorted({x for x in refs if refs.count(x) > 1})
         missing = sorted(leaves - set(refs))
         extra = sorted(set(refs) - leaves)
-        res.add(f"{name}: every part line compared once", not (dupes or missing or extra),
-                f"{len(leaves)} part lines, {len(refs)} references" +
+        res.add(f"{name}: every active part line compared once", not (dupes or missing or extra),
+                f"{len(leaves)} active part lines, {len(refs)} references" +
                 _ids_note(missing=missing, duplicated=dupes, unexpected=extra))
+        if inactive_ids or name == "Macola":
+            marked = {int(i) for i, flag in zip(listed["Line"], listed["Inactive"]) if to_text(flag)} \
+                if "Inactive" in listed else set()
+            on_sheet = []
+            if inactive_sheet is not None and "Line" in inactive_sheet:
+                sheet = inactive_sheet
+                if "Source" in sheet:
+                    sheet = sheet[sheet["Source"].fillna(name) == name]
+                on_sheet = [int(x) for x in sheet["Line"] if to_text(x)]
+            unmarked = sorted(inactive_ids - marked)
+            wrong_mark = sorted(marked - inactive_ids)
+            off_sheet = sorted(inactive_ids - set(on_sheet)) if inactive_sheet is not None else []
+            sheet_dupes = sorted({x for x in on_sheet if on_sheet.count(x) > 1})
+            res.add(f"{name}: inactive lines listed, not compared",
+                    not (unmarked or wrong_mark or off_sheet or sheet_dupes),
+                    f"{len(inactive_ids)} inactive lines" + (f", {len(on_sheet)} on '{INACTIVE_SHEET}'"
+                                                              if inactive_sheet is not None else "")
+                    + _ids_note(not_marked=unmarked, marked_but_active=wrong_mark,
+                                missing_from_sheet=off_sheet, duplicated=sheet_dupes))
 
         qty_by_id = dict(zip(lines["line_id"].astype(int), lines["qty_extended"].astype(float)))
         bad = []

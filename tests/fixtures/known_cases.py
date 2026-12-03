@@ -3,11 +3,8 @@
 FAKE part numbers (7xxxxxxx) and descriptions. Only the shape of each case is
 taken from what jacob found by hand on the real data.
 
-Macola frames use whatever column names bom_compare.macola_loader.MACOLA_COLUMNS
-maps to today, so they keep working when the real names land. Columns the
-loader doesn't map yet are written under their real Macola names from
-discovery (pur_or_mfg, stocked_fg, activity_fg, effectivity_dt, obsolete_dt,
-active_same_component).
+Macola frames use the real column aliases of sql/macola_bom_explosion.sql
+(bom_compare.macola_loader.MACOLA_COLUMNS, confirmed 2026-12-03).
 
 SAP frames follow the RawData layout confirmed on the real export
 (2026-12-03): a phantom row and its components share Order level 1 and the
@@ -31,7 +28,7 @@ from bom_compare.macola_loader import MACOLA_COLUMNS
 from bom_compare.sap_loader import SAP_COLUMNS
 
 MODEL = "TST-KC"
-# Real Macola names (discovery summary) for columns the loader may not map yet.
+# M(...) keyword -> real Macola column (discovery summary).
 REAL_MACOLA_NAMES = {
     "make_buy": "pur_or_mfg",
     "stocked": "stocked_fg",
@@ -40,6 +37,7 @@ REAL_MACOLA_NAMES = {
     "end_date": "obsolete_dt",
     "active_same_component": "active_same_component",
 }
+DATE_COLUMNS = {"effectivity_dt", "obsolete_dt"}
 
 
 @dataclass
@@ -64,27 +62,29 @@ def S(material, desc, qty, unit="PC", phantom="", level="", path=""):
 
 
 def _col(internal: str) -> str:
-    return MACOLA_COLUMNS.get(internal) or REAL_MACOLA_NAMES.get(internal, internal)
+    return MACOLA_COLUMNS.get(internal) or internal
 
 
 def macola_frame(rows: list) -> pd.DataFrame:
-    """Shaped like the multilevel SQL explosion, using the loader's current column names."""
+    """Shaped like the multilevel SQL explosion, using the loader's column aliases."""
     out, stack = [], {0: (MODEL, "", 1.0)}
+    seq: dict = {}
     for level, item, desc, qty, unit, extras in rows:
         parent, parent_path, parent_ext = stack[level - 1]
         path = f"{parent_path} > {item}" if parent_path else item
         ext = parent_ext * qty
+        seq[parent_path] = seq.get(parent_path, 0) + 10
         row = {
-            _col("level"): str(level), _col("path"): path, _col("parent"): parent,
+            _col("level"): level, _col("path"): path, _col("parent"): parent, _col("seq_no"): seq[parent_path],
             _col("component"): item, _col("desc_1"): desc, _col("desc_2"): "",
-            _col("qty_per_parent"): f"{qty:g}", _col("unit"): unit,
+            _col("qty_per_parent"): qty, _col("qty_extended"): round(ext, 6),
+            _col("line_uom"): unit, _col("item_uom"): unit,
         }
-        if MACOLA_COLUMNS.get("qty_extended"):
-            row[MACOLA_COLUMNS["qty_extended"]] = f"{ext:g}"
-        defaults = {"make_buy": "P", "stocked": "Y", "obsolete": "A", "start_date": "2020-01-01",
-                    "end_date": "", "active_same_component": "1"}
-        for key, value in {**defaults, **extras}.items():
-            row[_col(key)] = value
+        values = {"make_buy": "P", "stocked": "Y", "obsolete": "A", "start_date": "2020-01-01",
+                  "end_date": None, "active_same_component": 1, **extras}
+        for key, value in values.items():
+            name = _col(REAL_MACOLA_NAMES.get(key, key))
+            row[name] = pd.Timestamp(value) if name in DATE_COLUMNS and value else value
         out.append(row)
         stack[level] = (item, path, ext)
     return pd.DataFrame(out)
@@ -135,7 +135,6 @@ CASES = [
                          S("70020101", "Terminal stud", 6, level="1", path="1"),
                          S("70020102", "Washer", 4, level="1", path="1"),
                          S("70820000", "Housing TST D34", 1, phantom="X", level="1", path="2")],
-        needs="SAP rule",
     ),
     KnownCase(
         "phantom_linking", "SAP phantom components hang under their phantom", "9.4.1",
@@ -145,7 +144,6 @@ CASES = [
                          S("70020101", "Terminal stud", 6, level="1", path="1"),
                          S("70020102", "Washer", 4, level="1", path="1"),
                          S("70009003", "Gasket", 1)],
-        needs="SAP rule",
     ),
     KnownCase(
         "empty_phantom_physical_part", "Empty SAP phantom on a physical part (nameplate, valve, label, paint)",
@@ -216,31 +214,27 @@ CASES = [
         "Layer 1 row for 70807235 shows '708072-35' (Macola) and '000000000070807235' (SAP)",
         macola=_COMMON_M + [M(1, "708072-35", "VALVE", 1)],
         sap=_COMMON_S + [S("70807235", "Valve", 1)],
-        needs="A",
     ),
     KnownCase(
         "overlapping_dates", "Same component active twice under one parent (overlapping dates)", "9.6.4",
         "Anomaly about overlapping effective dates for 70070001 under 70070000",
         macola=_COMMON_M + [M(1, "70070000", "GRP,TERMINAL", 1, make_buy="M", stocked="N"),
-                            M(2, "70070001", "STUD", 2, start_date="2021-01-01", active_same_component="2"),
-                            M(2, "70070001", "STUD", 2, start_date="2024-06-01", active_same_component="2")],
+                            M(2, "70070001", "STUD", 2, start_date="2021-01-01", active_same_component=2),
+                            M(2, "70070001", "STUD", 2, start_date="2024-06-01", active_same_component=2)],
         sap=_COMMON_S + [S("70870000", "Terminal group", 1, phantom="X", level="1", path="1"),
                          S("70070001", "Stud", 2, level="1", path="1")],
-        needs="A",
     ),
     KnownCase(
         "sap_part_inactive_in_macola", "SAP uses a part that is obsolete in Macola", "9.6.3",
         "Finding (not Match) for 70080000 that says it is inactive/obsolete in Macola",
         macola=_COMMON_M + [M(1, "70080000", "SEAL,OLD", 1, obsolete="O", end_date="2023-01-01")],
         sap=_COMMON_S + [S("70080000", "Seal", 1)],
-        needs="A",
     ),
     KnownCase(
         "inactive_not_compared", "Obsolete Macola line kept but not compared in Layer 1", "9.6.3",
         "70080001 in 'All lines', not in Layer 1 (so no 'Missing in SAP')",
         macola=_COMMON_M + [M(1, "70080001", "SEAL,OLD", 1, obsolete="O", end_date="2023-01-01")],
         sap=_COMMON_S,
-        needs="A",
     ),
     KnownCase(
         "grp_rule_disagree", "'GRP' in description but the phantom rule says no", "9.6.2",
@@ -248,7 +242,6 @@ CASES = [
         macola=_COMMON_M + [M(1, "70090000", "GRP,SIGHT GLASS", 1, make_buy="M", stocked="Y"),
                             M(2, "70090001", "SIGHT GLASS", 1)],
         sap=_COMMON_S + [S("70090001", "Sight glass", 1)],
-        needs="A",
     ),
 ]
 

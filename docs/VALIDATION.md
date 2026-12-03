@@ -59,10 +59,12 @@ For each of 3–5 models:
 | | | | | | | | | ☐ |
 | | | | | | | | | ☐ |
 
-The printed-report column headers are guessed from discovery (level, item,
-description, qty, unit). If the export's headers differ, the tool reads the
-first five columns by position; if that is wrong too, it says so. See
-`docs/questions.md`, section E.
+The printed report is read **by position**, not by header text (its header row
+is shifted against the data): A level, B item, C description 1, D extended qty,
+E unit, L item again. Header, model, "Item Revision" and footer rows are skipped
+automatically. The layout is in `tests/fixtures/macola_printed_report_headers.txt`.
+Items are matched without dashes and without leading zeros, because Excel drops
+them from numeric item numbers. If columns B and L ever disagree, the check fails.
 
 ## Step 1b. SAP load accuracy (loader vs RawData)
 
@@ -101,8 +103,8 @@ The cases jacob found by hand are rebuilt with fake numbers in
 |---|---|---|
 | 13 housing phantoms | "Same group type repeated", 13 phantoms | |
 | Empty expected phantom | "Phantom with no components" | |
-| Only the empty phantom flagged | phantom with components not flagged | SAP loader fix (PR #5) |
-| SAP phantom linking | components under their phantom | SAP loader fix (PR #5) |
+| Only the empty phantom flagged | phantom with components not flagged | |
+| SAP phantom linking | components under their phantom | |
 | Empty phantom on a physical part | high-severity anomaly, separate from housings | Layer 2 |
 | Piston subassembly vs part | "Group in one system, single part in the other" | |
 | Cylinder head GRP vs single line | same | |
@@ -111,11 +113,11 @@ The cases jacob found by hand are rebuilt with fake numbers in
 | Same contents, different group number | Group map status | Layer 2 |
 | Oil 0.7 GA vs 2.6 L | Converted match | |
 | Dash strip (708072-35 = 70807235) | Match | |
-| Both original numbers shown | Layer 1 shows both as given | Discovery integration |
-| Overlapping effective dates | anomaly | Discovery integration |
-| SAP part obsolete in Macola | finding | Discovery integration |
-| Obsolete line not compared | kept, not in Layer 1 | Discovery integration |
-| GRP vs phantom rule disagree | anomaly | Discovery integration |
+| Both original numbers shown | Layer 1 shows both as given | |
+| Overlapping effective dates | anomaly | |
+| SAP part obsolete in Macola | finding | |
+| Obsolete line not compared | kept, not in Layer 1 | |
+| GRP vs phantom rule disagree | anomaly | |
 
 1. `python -m pytest -q`
 2. Pass = no failures **and no xfailed tests** in `tests/test_known_cases.py`
@@ -127,9 +129,10 @@ Every input line must appear exactly once. Two separate checks:
 
 - `report.py` checks it on every run and stops the run if a line is missing.
 - `validate report` reads the written workbook back, independently: every
-  input line once on *All lines* with its number as given, every part line
-  compared exactly once (or listed on *Inactive in Macola*), and each Layer 1
-  quantity equal to the sum of its lines.
+  input line once on *All lines* with its number as given, every active part
+  line compared exactly once, every inactive line marked inactive and not
+  compared (and on *Inactive in Macola* once, when that sheet exists), and each
+  Layer 1 quantity equal to the sum of its lines.
 
 For each real report:
 `python -m bom_compare.validate report --report output\<MODEL>.xlsx --macola local\<MODEL>_query.csv --sap local\<export>.xlsx`

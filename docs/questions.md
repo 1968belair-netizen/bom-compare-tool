@@ -37,7 +37,7 @@ Options: (a) strip leading zeros on both sides when the number is all digits aft
 
 ## E. Validation harness
 
-**E1. Printed-report export headers.** The real printed-report export hasn't been seen in the cloud. Options: (a) guess header aliases (level, item, description, qty, unit) and fall back to the first five columns by position; (b) require jacob to rename headers by hand; (c) wait for a sanitized header list from the laptop. **Recommended: (a) now, then (c)**: the laptop commits the export's header row (no data) to `tests/fixtures/printed_report_headers.txt` and the aliases in `validation.PRINTED_COLUMNS` get fixed. Went with (a).
+**E1. Printed-report export headers.** ~~Guess header aliases.~~ **Answered by the laptop (2026-12-03):** the header row is shifted against the data, so the tool reads columns by position (A level, B item, C description 1, D extended qty, E unit, L item again) and skips non-data rows. Layout committed as `tests/fixtures/macola_printed_report_headers.txt`. Closed.
 
 **E2. Does the printed report list inactive lines?** Discovery says it carries a line-activity marker. Options: (a) compare printed lines to active SQL lines only and use inactive SQL lines to explain printed lines the live data no longer has; (b) compare against all SQL lines. **Recommended: (a)**, since the explosion matched the printed report with `active_path = 1`. Went with (a).
 

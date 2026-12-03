@@ -58,34 +58,48 @@ def test_snapshot_masks_run_time(tmp_path, run):
 # ---------------------------------------------------------------- Macola vs printed report
 
 def printed_from(lines: pd.DataFrame) -> pd.DataFrame:
-    """A printed-report export as the laptop would save it (9.6.7 columns), from the SQL lines."""
-    rows = []
+    """A printed-report sheet as Excel saves it (laptop layout, read with header=None), from the SQL lines."""
+    blank = [""] * 12
+    header = ["Loc.", "Engineering", "Rev No.", "", "CTL", "B/F", "Qty Allocated", "Qty On Order", "", "", "",
+              "Engineering"]
+    model = ["", syn.MACOLA_MODEL, "TEST MODEL", "", "LLC", "0", "", "", "", "", "", syn.MACOLA_MODEL.replace("-", "")]
+    rows = [header, blank, model, ["", "", "", "", "Item Revision"] + [""] * 7, blank]
     for _, r in lines[~lines["is_inactive"]].iterrows():
-        rows.append({
-            "Level": str(r["level"]), "Item": r["part"], "Description": r["description"].split(" ")[0],
-            "Qty": f"{r['qty_extended']:g}", "UM": r["unit"], "Zero": "0", "Act": "",
-            "Stocked": "", "Bulk": "", "Item 2": r["part"][:6] + r["part"][-2:],
-        })
-    return pd.DataFrame(rows)
+        item = r["part"]
+        level = " " * (int(r["level"]) - 1) + str(r["level"])
+        rows.append([level, item, " " + r["description"].split(" ")[0], f"{r['qty_extended']:g}", r["unit"], "0",
+                     "A" if r["level"] > 1 else "", "Y", "N", item[:6] + item[-2:], "", item])
+    rows.append(["Report File: X", "", "", "", "", "", "Blow Through Phantom Items?:", "0", "", "", "", ""])
+    rows.append([" : COMPANY", "", "", "", "", "", "", "", "", "", "1 of 1", ""])
+    return pd.DataFrame(rows, columns=list("ABCDEFGHIJKL"))
 
 
-def test_read_printed_report_headers_and_positions(macola):
+ITEM, LEVEL, QTY, UNIT = "B", "A", "D", "E"
+
+
+def test_read_printed_report_layout(macola):
     frame = printed_from(macola.lines)
     pr = v.read_printed_report(frame)
-    assert len(pr) == len(frame)
-    assert list(pr.columns) == ["row", "level", "item", "description", "qty", "unit"]
-    positional = frame.copy()
-    positional.columns = [f"c{i}" for i in range(len(frame.columns))]
-    assert v.read_printed_report(positional).drop(columns="row").equals(pr.drop(columns="row"))
-    blank = pd.concat([frame.iloc[:2], pd.DataFrame([{c: "" for c in frame.columns}]), frame.iloc[2:]])
-    assert len(v.read_printed_report(blank)) == len(frame)
+    assert len(pr) == int((~macola.lines["is_inactive"]).sum())
+    assert pr.iloc[0]["row"] == 6  # data starts on Excel row 6
+    assert list(pr.columns) == ["row", "level", "item", "description", "qty", "unit", "item_again"]
+    assert pr["level"].max() == 3
 
 
-def test_printed_report_dashes_and_rounding():
-    frame = pd.DataFrame([{"Level": "1", "Item": "708072-35", "Description": "VALVE", "Qty": "0.085",
-                           "UM": "ga"}])
+def test_printed_report_dashes_zeros_and_numbers():
+    frame = pd.DataFrame([["  3", 70807235.0, "VALVE", "0.085", "ga", "0", "A", "Y", "N", "70807235", "", "708072-35"],
+                          ["1", "000123", "X", "1", "EA"] + [""] * 7])
     pr = v.read_printed_report(frame)
-    assert pr.iloc[0]["item"] == "70807235" and pr.iloc[0]["unit"] == "GA"
+    assert list(pr["item"]) == ["70807235", "000123"]
+    assert pr.iloc[0]["level"] == 3 and pr.iloc[0]["unit"] == "GA"
+    assert v._match_key(pr.iloc[1]["item"]) == v._match_key("0000000123")
+
+
+def test_printed_item_columns_must_agree(macola):
+    frame = printed_from(macola.lines)
+    frame.loc[6, "L"] = "79999999"
+    res = v.compare_macola_to_printed(macola.lines, v.read_printed_report(frame))
+    assert dict((c, r) for c, r, _ in res.checks)["Printed item columns B and L agree"] == "FAIL"
 
 
 def test_macola_matches_its_printed_report(macola):
@@ -103,7 +117,7 @@ def _with_dates(lines):
 
 def test_description_change_is_explained_not_an_error(macola):
     frame = printed_from(macola.lines)
-    frame.loc[frame["Item"] == "70000161", "Description"] = "REPLACED BY 700009-99-2K"
+    frame.loc[frame[ITEM] == "70000161", "C"] = "REPLACED BY 700009-99-2K"
     res = v.compare_macola_to_printed(macola.lines, v.read_printed_report(frame))
     assert res.ok
     row = res.table[res.table["Printed item"] == "70000161"].iloc[0]
@@ -112,18 +126,18 @@ def test_description_change_is_explained_not_an_error(macola):
 
 def test_qty_unit_level_differences_are_load_errors(macola):
     frame = printed_from(macola.lines)
-    frame.loc[frame["Item"] == "70000180", "Qty"] = "2"
-    frame.loc[frame["Item"] == "70000195", "UM"] = "PC"
+    frame.loc[frame[ITEM] == "70000180", QTY] = "2"
+    frame.loc[frame[ITEM] == "70000190", UNIT] = "PC"
     res = v.compare_macola_to_printed(macola.lines, v.read_printed_report(frame))
     assert not res.ok
     errors = res.table[res.table["Status"] == v.LOAD_ERROR]
-    assert set(errors["Printed item"]) == {"70000180", "70000195"}
+    assert set(errors["Printed item"]) == {"70000180", "70000190"}
     assert "extended qty 1 vs 2" in errors.iloc[0]["Detail"] + errors.iloc[1]["Detail"]
 
 
 def test_level_difference_is_a_load_error(macola):
     frame = printed_from(macola.lines)
-    frame.loc[frame["Item"] == "70000180", "Level"] = "2"
+    frame.loc[frame[ITEM] == "70000180", LEVEL] = "2"
     res = v.compare_macola_to_printed(macola.lines, v.read_printed_report(frame))
     row = res.table[res.table["Printed item"] == "70000180"].iloc[0]
     assert row["Status"] == v.LOAD_ERROR and "level" in row["Detail"]
@@ -132,10 +146,10 @@ def test_level_difference_is_a_load_error(macola):
 def test_line_added_after_printing_is_date_driven(macola):
     lines = _with_dates(macola.lines)
     frame = printed_from(lines)
-    frame = frame[frame["Item"] != "70000195"]
-    lines.loc[lines["part"] == "70000195", "start_date"] = "2026-06-01"
+    frame = frame[frame[ITEM] != "70000196"]
+    lines.loc[lines["part"] == "70000196", "start_date"] = "2026-06-01"
     res = v.compare_macola_to_printed(lines, v.read_printed_report(frame), printed_date="2026-01-15")
-    row = res.table[res.table["SQL item"] == "70000195"].iloc[0]
+    row = res.table[res.table["SQL item"] == "70000196"].iloc[0]
     assert row["Status"] == v.EXPLAINED_DATE and res.ok
     # without a printed date there is nothing to explain it with
     res = v.compare_macola_to_printed(lines, v.read_printed_report(frame))
@@ -165,8 +179,8 @@ def test_inactive_without_dates_needs_a_check(macola):
 
 def test_printed_line_missing_from_sql_is_a_load_error(macola):
     frame = printed_from(macola.lines)
-    extra = frame.iloc[[0]].assign(Item="79999999", Level="1")
-    frame = pd.concat([frame, extra], ignore_index=True)
+    extra = frame.iloc[[6]].assign(B="79999999", L="79999999", A="1")
+    frame = pd.concat([frame.iloc[:-2], extra, frame.iloc[-2:]], ignore_index=True)
     res = v.compare_macola_to_printed(macola.lines, v.read_printed_report(frame))
     row = res.table[res.table["Printed item"] == "79999999"].iloc[0]
     assert row["Status"] == v.LOAD_ERROR
@@ -227,8 +241,7 @@ def test_sap_check_order_qty():
     assert "Qty per order unit" in set(v.check_sap_load(frame, bom, order_qty=1).table["Check"])
 
 
-@pytest.mark.xfail(strict=True, reason="sap_loader.py does not use the confirmed RawData phantom rule yet")
-def test_current_sap_loader_passes_on_real_layout():
+def test_sap_loader_passes_on_real_layout():
     res = v.check_sap_load(REAL_LAYOUT, load_sap_rawdata(REAL_LAYOUT))
     assert res.ok, res.table
 
@@ -238,7 +251,7 @@ def test_current_sap_loader_passes_on_real_layout():
 def test_workbook_check_passes_on_synthetic_run(tmp_path, macola, sap, run):
     res = v.check_workbook_lines(write_workbook(run, tmp_path / "r.xlsx"), macola, sap)
     assert res.ok, res.checks
-    assert len(res.checks) == 8
+    assert "Macola: inactive lines listed, not compared" in [c for c, _, _ in res.checks]
 
 
 def _tamper(path, sheet, fn):
@@ -268,7 +281,7 @@ def test_workbook_check_catches_a_line_compared_twice(tmp_path, macola, sap, run
         ws.cell(2, c).value = f"{ws.cell(3, c).value or ws.cell(ws.max_row, c).value}"
     _tamper(path, "Side by side", dup)
     res = v.check_workbook_lines(path, macola, sap)
-    assert "SAP: every part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
+    assert "SAP: every active part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
 
 
 def test_workbook_check_catches_a_changed_number_and_qty(tmp_path, macola, sap, run):
@@ -284,24 +297,32 @@ def test_workbook_check_catches_a_changed_number_and_qty(tmp_path, macola, sap, 
     assert failed == ["Macola: numbers as given", "Macola: Layer 1 qty = sum of its lines"]
 
 
-def test_workbook_check_accepts_inactive_sheet(tmp_path, macola, sap, run):
-    """Once inactive lines leave Layer 1 they may sit on 'Inactive in Macola' instead."""
+def test_workbook_check_inactive_lines(tmp_path, macola, sap, run):
+    """Plan 9.6.3: inactive lines are listed, never compared, and on 'Inactive in Macola' once if it exists."""
+    inactive = sorted(int(i) for i in macola.lines.loc[macola.lines["is_inactive"], "line_id"])
+    assert inactive  # the synthetic BOM has obsolete, out-of-date and under-inactive-parent lines
     path = write_workbook(run, tmp_path / "r.xlsx")
-    moved = []
-
-    def remove(ws):
-        c = _col(ws, "Macola lines")
-        for r in range(2, ws.max_row + 1):
-            if ws.cell(r, _col(ws, "Part")).value == "70000160":
-                moved.append(ws.cell(r, c).value)
-                ws.cell(r, c).value = None
-    _tamper(path, "Side by side", remove)
     wb = load_workbook(path)
     ws = wb.create_sheet("Inactive in Macola")
     ws.append(["Source", "Line", "Part"])
-    ws.append(["Macola", int(moved[0]), "70000160"])
+    for i in inactive:
+        ws.append(["Macola", i, ""])
     wb.save(path)
     assert v.check_workbook_lines(path, macola, sap).ok
+    _tamper(path, "Inactive in Macola", lambda ws: ws.delete_rows(2))
+    failed = [c for c, r, _ in v.check_workbook_lines(path, macola, sap).checks if r == "FAIL"]
+    assert failed == ["Macola: inactive lines listed, not compared"]
+
+
+def test_workbook_check_catches_an_inactive_line_compared(tmp_path, macola, sap, run):
+    path = write_workbook(run, tmp_path / "r.xlsx")
+    first_inactive = int(macola.lines.loc[macola.lines["is_inactive"], "line_id"].iloc[0])
+
+    def add(ws):
+        ws.cell(ws.max_row + 1, _col(ws, "Macola lines")).value = str(first_inactive)
+    _tamper(path, "Side by side", add)
+    res = v.check_workbook_lines(path, macola, sap)
+    assert "Macola: every active part line compared once" in [c for c, r, _ in res.checks if r == "FAIL"]
 
 
 # ---------------------------------------------------------------- command line
@@ -313,7 +334,7 @@ def files(tmp_path, macola):
     macola_path = tmp_path / "macola.csv"
     syn.macola_query_result().to_csv(macola_path, index=False)
     printed_path = tmp_path / "printed.xlsx"
-    printed_from(macola.lines).to_excel(printed_path, index=False)
+    printed_from(macola.lines).to_excel(printed_path, index=False, header=False)
     return sap_path, macola_path, printed_path
 
 

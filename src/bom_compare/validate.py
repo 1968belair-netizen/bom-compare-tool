@@ -82,7 +82,7 @@ def main(argv=None) -> int:
 
     if args.tool == "macola-load":
         bom = _load_macola(args)
-        printed = v.read_printed_report(_read_table(args.printed))
+        printed = v.read_printed_file(args.printed)
         results = [v.compare_macola_to_printed(bom.lines, printed, printed_date=_parse_date(args.printed_date),
                                                as_of=_parse_date(getattr(args, "as_of", None)))]
     elif args.tool == "sap-load":
