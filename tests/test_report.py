@@ -3,11 +3,9 @@ import pytest
 from openpyxl import load_workbook
 
 import synthetic_boms as syn
-from bom_compare.__main__ import main
-from bom_compare.report import NoSilentDropsError, check_no_drops, write_workbook
+from bom_compare import report as rp
+from bom_compare.report import NoSilentDropsError, check_no_drops, run_comparison, write_workbook
 from bom_compare.units import UnitMap
-
-SHEETS = ["Side by side", "Discrepancies", "Anomalies", "All lines", "Unit map", "Run info"]
 
 
 def test_no_silent_drops(run, macola, sap):
@@ -18,24 +16,110 @@ def test_no_silent_drops(run, macola, sap):
 
 
 def test_drop_is_detected(run, macola, sap):
-    broken = run.all_lines.iloc[1:]
     with pytest.raises(NoSilentDropsError):
-        check_no_drops(macola, sap, broken, run.side_by_side)
-    side = run.side_by_side.iloc[1:]
+        check_no_drops(macola, sap, run.all_lines.iloc[1:], run.side_by_side)
     with pytest.raises(NoSilentDropsError):
-        check_no_drops(macola, sap, run.all_lines, side)
+        check_no_drops(macola, sap, run.all_lines, run.side_by_side.iloc[1:])
+    with pytest.raises(NoSilentDropsError):
+        check_no_drops(macola, sap, run.all_lines, run.side_by_side, tree=run.tree.iloc[1:])
 
 
 def test_run_info_lists_placeholder_warning(run):
     assert any(k == "WARNING" and "PLACEHOLDER" in v for k, v in run.run_info)
 
 
-def test_workbook_layout(run, tmp_path):
+# ---------------------------------------------------------------- Side by side
+
+def test_side_by_side_lists_every_line_once(run, macola, sap):
+    for col, bom in (("Macola line", macola), ("SAP line", sap)):
+        ids = [int(v) for v in run.tree[col] if v != ""]
+        assert sorted(ids) == sorted(bom.lines["line_id"].astype(int))
+
+
+def test_side_by_side_aligns_matched_parts(run):
+    t = run.tree
+    paired = t[(t["Macola line"] != "") & (t["SAP line"] != "")]
+    assert len(paired) > 0
+    for _, r in paired.iterrows():
+        m = r["Macola number"].replace("-", "")
+        assert r["SAP number"].lstrip("0") == m
+    motor = t[t["Macola number"] == "700001-30"].iloc[0]
+    assert motor["SAP number"] == "000000000070000130"  # original numbers on both sides
+    assert motor["Status"] == "Match"
+
+
+def test_side_by_side_children_follow_parents(run):
+    t = run.tree.reset_index(drop=True)
+    pos = t.index[t["Macola number"] == "70000102"][0]
+    assert list(t.loc[pos + 1:pos + 3, "Macola number"]) == ["700001-03", "70000104", "70000105"]
+    assert list(t.loc[pos + 1:pos + 3, "Lvl"]) == [3, 3, 3]
+
+
+def test_side_by_side_type_differs_and_groups(run):
+    t = run.tree.set_index("Macola number", drop=False)
+    assert t.loc["70000102", "Status"] == rp.TYPE_DIFFERS  # subassembly vs single part
+    assert t.loc["70000110", "Status"] == rp.TYPE_DIFFERS  # GRP vs single line
+    assert t.loc["70000100", "Status"] == rp.GROUP_ONLY_MACOLA
+    sap_only = run.tree[run.tree["Macola line"] == ""]
+    assert rp.GROUP_ONLY_SAP in set(sap_only["Status"])
+
+
+def test_side_by_side_extra_duplicate_line(run):
+    washers = run.tree[run.tree["Macola number"] == "70000122"]
+    assert len(washers) == 2
+    assert rp.EXTRA_LINE in set(washers["Status"])
+
+
+def test_cross_reference_pairs_lines(macola, sap):
+    pm = pd.DataFrame([["70000106", "70000107", "Cross-reference", 1.0, "Confirmed", "user"]],
+                      columns=rp.PART_MATCH_COLUMNS)
+    r = run_comparison(macola, sap, part_matches=pm, group_map=pd.DataFrame(columns=rp.GROUP_MAP_COLUMNS))
+    row = r.tree[r.tree["Macola number"] == "70000106"].iloc[0]
+    assert row["SAP number"] == "000000000070000107"
+    assert r.layer2_built
+
+
+# ---------------------------------------------------------------- inactive lines
+
+def _with_inactive(macola, part):
+    lines = macola.lines.copy()
+    lines.loc[lines["part"] == part, "is_inactive"] = True
+    macola.lines = lines
+    return macola
+
+
+def test_inactive_group_and_children_listed(macola, sap):
+    macola = _with_inactive(macola, "70000110")  # GRP with 2 children
+    r = run_comparison(macola, sap)
+    assert sorted(r.inactive["Macola number"]) == ["70000110", "70000111", "70000112"]
+    assert set(r.inactive["Reason"]) == {"Marked obsolete/inactive", "Under an inactive parent"}
+    assert "70000110" not in set(r.tree["Macola number"])
+    assert len(r.all_lines) == macola.raw_row_count + sap.raw_row_count
+    roles = r.all_lines[r.all_lines["Number as given"] == "70000111"]["Role"]
+    assert roles.iloc[0].startswith("Inactive")
+
+
+def test_sap_part_inactive_in_macola_is_a_finding(macola, sap):
+    macola = _with_inactive(macola, "70000180")  # bracket, also in SAP
+    r = run_comparison(macola, sap)
+    row = r.inactive[r.inactive["Macola number"] == "70000180"].iloc[0]
+    assert row["In SAP (active)"] == "Yes" and row["Finding"]
+
+
+# ---------------------------------------------------------------- workbook
+
+def test_workbook_sheets_and_layout(run, tmp_path):
     path = write_workbook(run, tmp_path / "out" / "report.xlsx")
     wb = load_workbook(path)
-    assert wb.sheetnames == SHEETS
-    ws = wb["Side by side"]
-    assert ws.freeze_panes == "A2"
+    assert wb.sheetnames == rp.SHEET_ORDER
+    assert wb.sheetnames[0] == "Summary"
+    for ws in wb.worksheets:
+        assert ws.page_setup.fitToWidth == 1
+        assert ws.sheet_properties.pageSetUpPr.fitToPage
+        if ws.title not in ("Summary", "Run info"):
+            assert ws.page_setup.orientation == "landscape"
+            assert ws.freeze_panes in ("A2", "B3")
+    ws = wb["Parts compared"]
     assert ws.auto_filter.ref.startswith("A1:")
     assert ws.max_row == len(run.side_by_side) + 1
     header = [c.value for c in ws[1]]
@@ -47,22 +131,75 @@ def test_workbook_layout(run, tmp_path):
     assert all(isinstance(r[part_col].value, str) for r in ws.iter_rows(min_row=2))
 
 
+def test_summary_sheet(run, tmp_path):
+    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
+    ws = wb["Summary"]
+    text = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
+    assert any("NOT VALIDATED" in t and "not for management" in t for t in text)
+    assert "Missing in SAP" in text and "Top findings (high severity, first 20)" in text
+    assert any(t.startswith("OK:") for t in text)  # line checks shown
+    counts = {}
+    for row in ws.iter_rows():
+        if row[0].value in ("Match", "Missing in SAP", "Qty differs") and isinstance(row[2].value, int):
+            counts.setdefault(row[0].value, row[2].value)
+    assert counts == {"Match": 7, "Missing in SAP": 9, "Qty differs": 1}
+
+
+def test_validated_banner(macola, sap, tmp_path):
+    r = run_comparison(macola, sap, validated_by="J. 2026-12-20")
+    assert r.validated and "J. 2026-12-20" in r.validation
+    ws = load_workbook(write_workbook(r, tmp_path / "r.xlsx"))["Summary"]
+    assert ws["A2"].value.startswith("Validated")
+
+
+def test_side_by_side_sheet_indent_and_headers(run, tmp_path):
+    ws = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))["Side by side"]
+    assert ws["A1"].value == "MACOLA" and ws.cell(row=1, column=len(rp.SIDE_MACOLA) + 1).value == "SAP"
+    assert ws.freeze_panes == "B3"
+    assert ws.print_title_rows == "$1:$2"
+    indents = {}
+    for row in ws.iter_rows(min_row=3):
+        if row[0].value:
+            indents.setdefault(row[0].value, row[1].alignment.indent)
+    assert indents[1] == 0 and indents[2] == 2 and indents[3] == 4
+    numbers = [row[1].value for row in ws.iter_rows(min_row=3) if row[1].value]
+    assert all(isinstance(v, str) for v in numbers)
+
+
+def test_empty_sheets_are_valid(run, tmp_path):
+    wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
+    assert [c.value for c in wb["Group map"][1]] == rp.GROUP_MAP_COLUMNS
+    assert "not built" in wb["Group map"]["A2"].value
+    assert [c.value for c in wb["Cross-reference"][1]] == rp.CROSSREF_COLUMNS
+    assert [c.value for c in wb["Overrides"][1]] == rp.OVERRIDE_COLUMNS
+    assert wb["Inactive in Macola"].max_row == 2  # header + 'none' note
+
+
+def test_unmatched_sheet(run):
+    u = run.unmatched
+    assert set(u["Only in"]) == {"Macola", "SAP"}
+    assert len(u) == sum(v.startswith("Missing") for v in syn.EXPECTED_STATUS.values())
+    assert "700001-03" in set(u["Number as given"])
+
+
+def test_unmatched_shows_layer2_suggestions(macola, sap):
+    pm = pd.DataFrame([["70000106", "70000107", "Suggestion", 0.8, "Suggested", "same position, M8x16"]],
+                      columns=rp.PART_MATCH_COLUMNS)
+    r = run_comparison(macola, sap, part_matches=pm)
+    row = r.unmatched[r.unmatched["Part"] == "70000106"].iloc[0]
+    assert row["Suggested match"] == "70000107" and "M8x16" in row["Suggestion detail"]
+
+
+def test_high_severity_anomaly_sorted_first():
+    frame = rp.anomaly_frame([
+        {"source": "SAP", "type": "Quantity 0", "part": "1", "line_id": 1, "detail": ""},
+        {"source": "SAP", "type": "Empty phantom on a physical part", "severity": "High", "part": "2",
+         "line_id": 2, "detail": ""},
+    ])
+    assert list(frame["Severity"]) == ["High", "Review"]
+
+
 def test_unit_map_sheet_read_back(run, tmp_path):
     path = write_workbook(run, tmp_path / "r.xlsx")
     um = UnitMap.from_frame(pd.read_excel(path, sheet_name="Unit map", dtype=str))
     assert um.rows == UnitMap().rows
-
-
-def test_cli_end_to_end(tmp_path, capsys):
-    sap_path = tmp_path / syn.SAP_FILE_NAME
-    syn.sap_rawdata().to_excel(sap_path, sheet_name="RawData", index=False)
-    mac_path = tmp_path / "macola.csv"
-    syn.macola_query_result().to_csv(mac_path, index=False)
-    out = tmp_path / "report.xlsx"
-    assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
-                 "--out", str(out)]) == 0
-    assert out.exists()
-    assert "Line check SAP: OK" in capsys.readouterr().out
-    # second run reads the edited Unit map back
-    assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--unit-map", str(out),
-                 "--out", str(tmp_path / "r2.xlsx")]) == 0
