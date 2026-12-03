@@ -10,8 +10,15 @@ Order, each step only looks at parts the earlier steps left unmatched:
                 evidence (same qty/unit, and in a matched group pair when the
                 parts sit in groups) becomes "Proposed – confirm". Any other
                 claim is a "Mapping conflict" finding. Never applied silently.
-4. Suggestions  parts left over inside a matched group pair, same qty and
-                unit and/or similar description. Never auto-accepted.
+4. Suggestions  parts left over inside a matched group pair (jacob, 2026-12-03):
+                by PART TYPE (parttypes.py), not by letters alone. Same type:
+                suggested, confidence from qty/unit and shared specs; a
+                conflicting spec (D34 vs D38) blocks it. Different known types:
+                never suggested; a High finding "Different part type in the
+                same position" when they share qty/unit or a spec. Unknown
+                type: the old letter-similarity rule (abbreviations written
+                out first), Low at best. Groups are never suggested.
+                Never auto-accepted.
 
 Only Status "Matched" (exact or confirmed cross-reference) is used by group
 matching. Proposals and suggestions go to the user, who confirms them in the
@@ -30,6 +37,7 @@ from difflib import SequenceMatcher
 
 import pandas as pd
 
+from . import parttypes
 from .groups import GroupResult, _shown, canonical_unit, match_groups_detailed
 from .normalize import normalize_part
 from .units import UnitMap
@@ -64,10 +72,12 @@ class Layer2Result:
     parts: pd.DataFrame  # PART_MATCH_COLUMNS
     groups: pd.DataFrame  # groups.GROUP_MAP_COLUMNS
     group_detail: GroupResult
+    findings: list = None  # anomaly dicts: Different part type in the same position
 
 
 def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
-               unit_map: UnitMap | None = None, sap_all_lines: pd.DataFrame | None = None) -> Layer2Result:
+               unit_map: UnitMap | None = None, sap_all_lines: pd.DataFrame | None = None,
+               vocab: parttypes.Vocabulary | None = None) -> Layer2Result:
     """Confirmed matches -> group map -> mapping claims and suggestions.
 
     crossref: an overrides.Overrides (confirmed rows only are used), or a frame /
@@ -79,14 +89,21 @@ def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=N
     confirmed = match_parts(macola, sap, crossref=crossref, unit_map=unit_map)
     gres = match_groups_detailed(macola, sap, confirmed, unit_map, sap_all_lines=sap_all_lines)
     parts = match_parts(macola, sap, crossref=crossref, mapping=mapping,
-                        group_result=gres, unit_map=unit_map)
-    return Layer2Result(parts=parts, groups=gres.table, group_detail=gres)
+                        group_result=gres, unit_map=unit_map, vocab=vocab)
+    return Layer2Result(parts=parts, groups=gres.table, group_detail=gres,
+                        findings=list(parts.attrs.get("findings", [])))
+
+
+DIFFERENT_TYPE = "Different part type in the same position"
 
 
 def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
                 group_result: GroupResult | None = None,
-                unit_map: UnitMap | None = None) -> pd.DataFrame:
+                unit_map: UnitMap | None = None, vocab: parttypes.Vocabulary | None = None) -> pd.DataFrame:
+    """Part match table; findings (Different part type in the same position) in table.attrs['findings']."""
     unit_map = unit_map or UnitMap()
+    vocab = vocab or parttypes.default()
+    findings: list = []
     m_info, s_info = _part_info(macola, unit_map), _part_info(sap, unit_map)
     m_left, s_left = set(m_info), set(s_info)
     rows: list = []
@@ -189,7 +206,7 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
             ss = [p for p in s_left if i in pair_of_s.get(p, ())]
             for mk in ms:
                 for sk in ss:
-                    score = _suggest_score(m_info[mk], s_info[sk], unit_map)
+                    score = _suggest_score(m_info[mk], s_info[sk], unit_map, vocab)
                     if score:
                         cands.append((-score[0], mk, sk, score[1], score[2], mkeys, skeys))
         for _neg, mk, sk, conf, why, mkeys, skeys in sorted(cands):
@@ -198,6 +215,28 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
                 add(mk, sk, SUGGESTION, conf, SUGGESTED, f"Same position in {where}; {why}.")
                 m_left.discard(mk)
                 s_left.discard(sk)
+        # 4b. Different known part types left in the same group pair (never suggested).
+        diff = []
+        for i, (mkeys, skeys) in enumerate(pair_list):
+            for mk in [p for p in m_left if i in pair_of_m.get(p, ())]:
+                for sk in [p for p in s_left if i in pair_of_s.get(p, ())]:
+                    hit = _different_type(m_info[mk], s_info[sk], unit_map, vocab)
+                    if hit:
+                        diff.append((hit[0], mk, sk, hit[1], mkeys, skeys))
+        used_m, used_s = set(), set()
+        for _rank, mk, sk, why, mkeys, skeys in sorted(diff):
+            if mk in used_m or sk in used_s:
+                continue
+            used_m.add(mk)
+            used_s.add(sk)
+            m, s = m_info[mk], s_info[sk]
+            findings.append({
+                "source": "Macola", "type": DIFFERENT_TYPE, "severity": "High", "part": mk,
+                "description": m["desc"], "line_id": m["line_id"],
+                "detail": (f"Macola {m['raw']} '{m['desc']}' ({m['type']}) and SAP {s['raw']} '{s['desc']}' "
+                           f"({s['type']}) are left over in the same position (group {'; '.join(mkeys)} ↔ "
+                           f"{'; '.join(skeys)}); {why}. Not suggested as a match."),
+            })
 
     # 5. Leftovers.
     for mk in sorted(m_left):
@@ -207,8 +246,10 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
 
     table = pd.DataFrame(rows, columns=PART_MATCH_COLUMNS)
     table["_o"] = table["Status"].map(STATUS_ORDER.index)
-    return (table.sort_values(["_o", "Macola part", "SAP part"], kind="stable")
-            .drop(columns="_o").reset_index(drop=True))
+    table = (table.sort_values(["_o", "Macola part", "SAP part"], kind="stable")
+             .drop(columns="_o").reset_index(drop=True))
+    table.attrs["findings"] = findings
+    return table
 
 
 # --- helpers ---------------------------------------------------------------
@@ -217,7 +258,7 @@ def _part_info(lines: pd.DataFrame, unit_map: UnitMap) -> dict:
     """key -> raw number, description, total extended qty per canonical unit."""
     out: dict = {}
     for r in lines.itertuples(index=False):
-        d = out.setdefault(r.part, {"raw": str(_shown(r)), "desc": "", "qty": Counter()})
+        d = out.setdefault(r.part, {"raw": str(_shown(r)), "desc": "", "qty": Counter(), "line_id": int(r.line_id)})
         if not d["desc"] and r.description:
             d["desc"] = str(r.description)
         if not bool(getattr(r, "is_inactive", False)):
@@ -296,15 +337,54 @@ def desc_similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, wa, wb).ratio()
 
 
-def _suggest_score(m: dict, s: dict, unit_map: UnitMap):
-    """(score, confidence, reason) or None."""
+def _typed(info: dict, vocab) -> None:
+    if "type" not in info:
+        info["type"] = vocab.part_type(info["desc"])
+        info["specs"] = parttypes.specs(info["desc"])
+
+
+def _suggest_score(m: dict, s: dict, unit_map: UnitMap, vocab: parttypes.Vocabulary | None = None):
+    """(score, confidence, reason) or None. Part type first; letters only when a type is unknown."""
+    vocab = vocab or parttypes.default()
+    _typed(m, vocab)
+    _typed(s, vocab)
+    tm, ts = m["type"], s["type"]
+    if vocab.is_group(tm) or vocab.is_group(ts):
+        return None  # groups are matched by contents on the Group map
+    if parttypes.spec_conflicts(m["specs"], s["specs"]):
+        return None  # e.g. bore D34 vs D38: never the same part
     same = _same_qty_unit(m, s, unit_map)
-    sim = desc_similarity(m["desc"], s["desc"])
-    desc = f"description {sim:.0%} similar ('{m['desc']}' / '{s['desc']}')"
-    if same and sim >= DESC_SIMILAR:
-        return 2 + sim, "High", "same quantity and unit; " + desc
+    shared = parttypes.shared_specs(m["specs"], s["specs"])
+    sim = desc_similarity(vocab.expand(m["desc"]), vocab.expand(s["desc"]))
+    desc = f"'{m['desc']}' / '{s['desc']}'"
+    if tm and ts:
+        if tm != ts:
+            return None
+        conf = "High" if same and shared else "Medium" if same or shared else "Low"
+        bits = [f"same part type ({tm})"] + (["same quantity and unit"] if same else
+                                             [f"quantity/unit differ ({_qty_text(m)} vs {_qty_text(s)})"])
+        if shared:
+            bits.append("shared spec " + ", ".join(shared))
+        return 3 + same + 0.5 * bool(shared) + 0.1 * sim, conf, "; ".join(bits) + f"; {desc}"
+    # a part type is unknown: letters (abbreviations written out), Low at best
+    why = f"part type unknown; description {sim:.0%} similar after writing out abbreviations ({desc})"
     if same and sim >= DESC_MIN_WITH_QTY:
-        return 1 + sim, "Medium", "same quantity and unit; " + desc
+        return 1 + sim, "Low", "same quantity and unit; " + why
     if sim >= DESC_SIMILAR:
-        return sim, "Low", f"quantity/unit differ ({_qty_text(m)} vs {_qty_text(s)}); " + desc
+        return sim, "Low", f"quantity/unit differ ({_qty_text(m)} vs {_qty_text(s)}); " + why
     return None
+
+
+def _different_type(m: dict, s: dict, unit_map: UnitMap, vocab) -> tuple | None:
+    """(rank, reason) when both types are known, differ, and the parts share qty/unit or a spec."""
+    _typed(m, vocab)
+    _typed(s, vocab)
+    tm, ts = m["type"], s["type"]
+    if not tm or not ts or tm == ts or vocab.is_group(tm) or vocab.is_group(ts):
+        return None
+    shared = parttypes.shared_specs(m["specs"], s["specs"])
+    same = _same_qty_unit(m, s, unit_map)
+    if not shared and not same:
+        return None
+    bits = (["shared spec " + ", ".join(shared)] if shared else []) + (["same quantity and unit"] if same else [])
+    return (0 if shared else 1, "; ".join(bits))

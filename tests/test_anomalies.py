@@ -35,7 +35,8 @@ def test_inactive_lines_skip_signal_and_repeat_checks():
 
 
 def test_replaced_by(run):
-    assert "'REPLACED BY' item" in _types(run, "70000161")
+    # jacob 2026-12-03: an active line described "REPLACED BY ..." is obsolete by description
+    assert "Obsolete by description only" in _types(run, "70000161")
 
 
 def test_overlapping_effective_dates(run):

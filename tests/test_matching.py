@@ -158,3 +158,61 @@ def test_runs_on_loader_output(macola, sap):
     assert not res.groups.empty and not res.parts.empty
     assert set(m["part"]) <= set(res.parts["Macola part"])
     group_anomalies(m, s)
+
+
+# --- suggestions by part type (jacob, 2026-12-03) ------------------------------------
+
+def _pair(m_parts, s_parts):
+    """One group 900 on both sides sharing part 1; the given parts are left over in that position."""
+    mac = l2.build_lines([(1, "900", "GRP,HSG", 1, "EA", True), (2, "1", "SCR,HHC,M8X16", 4, "EA", False)]
+                         + [(2, p, d, q, u, False) for p, d, q, u in m_parts], "Macola")
+    sap = l2.build_lines([(1, "900", "Housing parts", 1, "PC", True), (2, "1", "Hexagon screw M8x16", 4, "PC", False)]
+                         + [(2, p, d, q, u, False) for p, d, q, u in s_parts], "SAP")
+    res = run_layer2(mac, sap)
+    return res.parts, res.findings
+
+
+def test_same_type_suggested_despite_different_words():
+    # STRNR vs 'Suction gas filter' scored 52% by luck before; now: same part type
+    t, found = _pair([("71", "STRNR,SUCT", 1, "EA")], [("81", "Suction gas filter", 1, "PC")])
+    r = _row(t, "71", "81")
+    assert r["Status"] == M.SUGGESTED and r["Confidence"] == "Medium"
+    assert "same part type (Strainer / filter)" in r["Detail"] and not found
+
+
+def test_shared_spec_raises_confidence():
+    t, _ = _pair([("72", "VLV,SCHR,7/16-20 UNF", 1, "EA")], [("82", "Schrader valve 7/16-20 UNF", 1, "PC")])
+    r = _row(t, "72", "82")
+    assert r["Confidence"] == "High" and "7/16-20 UNF" in r["Detail"]
+
+
+def test_different_types_never_suggested_but_reported():
+    # VLV,PRV vs 'Sealing screw M24x1,5' scored 35% only because of the thread size
+    t, found = _pair([("73", "VLV,PRV,M24X1,5", 1, "EA")], [("83", "Sealing screw M24x1,5", 1, "PC")])
+    assert _row(t, "73")["Status"] == M.ONLY_MACOLA and _row(t, s="83")["Status"] == M.ONLY_SAP
+    assert len(found) == 1
+    f = found[0]
+    assert (f["type"], f["severity"], f["part"]) == (M.DIFFERENT_TYPE, "High", "73")
+    assert "Pressure relief valve" in f["detail"] and "Plug / sealing screw" in f["detail"]
+    assert "shared spec M24X1.5" in f["detail"]
+
+
+def test_prv_never_pairs_with_check_valve():
+    t, found = _pair([("74", "VLV,PRV", 1, "EA")], [("84", "Check valve", 1, "PC")])
+    assert _row(t, "74")["Status"] == M.ONLY_MACOLA and found[0]["type"] == M.DIFFERENT_TYPE
+
+
+def test_conflicting_spec_blocks_suggestion():
+    t, found = _pair([("75", "PSTN,D34", 4, "EA")], [("85", "Piston D38", 4, "PC")])
+    assert _row(t, "75")["Status"] == M.ONLY_MACOLA and not found
+
+
+def test_unknown_type_is_low_at_best():
+    t, _ = _pair([("76", "BRACKET,MOUNTING", 1, "EA")], [("86", "Bracket mounting", 1, "PC")])
+    r = _row(t, "76", "86")
+    assert r["Confidence"] == "Low" and "part type unknown" in r["Detail"]
+
+
+def test_groups_never_suggested():
+    t, found = _pair([("77", "GRP,MTR FXG", 1, "EA")], [("87", "Motor fixing", 1, "PC")])
+    assert _row(t, "77")["Status"] == M.ONLY_MACOLA and not found

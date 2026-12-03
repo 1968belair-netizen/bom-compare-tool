@@ -162,3 +162,31 @@ Built in `order_issues.py` (names, equivalences) and `groups.other_model_group_m
 - **"Same group type repeated"** leaves out other-model phantoms and inactive lines. The group type is the description's leading words up to the first word holding a digit, so "Housing parts" and "Housing cover" are not counted as housings ("Housing 4HTE-15" and "Housing 4HTE-15 D34" are).
 - **Inactive Macola lines** no longer raise "Quantity 0", "Phantom signals disagree" or "Same group type repeated"; they are listed once as inactive.
 - **Contents match threshold:** an other-model phantom gets the contents-matching finding only when it shares at least 50% of the larger group's part numbers with a Macola group (same rule as Layer 2's "similar contents"). Housings below that, such as the three 4FTEU-30L ones, get none.
+
+## jacob, 2026-12-03 (evening): review of the first real report (4HTE, 12:19 run)
+
+Goal: the report reads as findings, not noise. Built in `parttypes.py`, `findings.py`, `matching.py`, `report.py`.
+
+**0. Raw data is never changed in the export.** Every part number and description appears exactly as Macola or SAP gives it (surrounding spaces trimmed; the Macola description is desc_1 and desc_2 joined by a space). Cleaning (dashes, leading zeros, prefixes, abbreviations) is for matching only. Derived values have their own labelled columns: "Part number (matching key)", "Part type (read from the description)", "Replaced by (read from the description)". The Anomalies key column is now labelled "Part number (matching key)", and suggestions on 'Unmatched parts' show the other system's number as given. A test checks every number and description on the report sheets against the input.
+
+**1. Empty-phantom pairs.** An empty SAP phantom whose description, or known part type (not group, housing or packaging), matches a part that is only in Macola is ONE row on 'Parts compared': "In SAP only as an empty phantom" (High), listing both numbers and both line sets.
+
+**2. Kits.** When a Macola group/kit (or stocked subassembly) is a single part in SAP (Group map "Type differs", SAP single part), its Macola contents are "Inside SAP kit (contents not in export)" (Review; the Note names the SAP kit number) instead of Missing in SAP, and the SAP kit line is "Kit in SAP, group in Macola" (Review) instead of Missing in Macola. The Summary counts them.
+
+**3. Packaging.** Boxes (not terminal boxes), skids, bags, crates and packaging/shipping labels get category "Packaging"; the Summary shows "Packaging not on SAP order: n". Still listed, still High.
+
+**4. Suggestions by part type.** Editable sheets "Part types" and "Abbreviations" (seeded from part_types_seed.csv / abbreviations_seed.csv, read back from the previous report like the Unit map). Before reading the type: obsolete/replaced prefixes and purchasing notes (VMI, MOQ, ORDER ROLLS ONLY) are stripped. Macola-style text (no lower-case letters, which also covers SAP's US-created 300004xxx / 500006xxx items) is read noun-first, the longest comma-token pattern winning (PLT,VLV = valve plate, KIT,GSKT = gasket, BRNG,CVR = cover, BOX,TERM = terminal box). SAP English is read by the longest pattern at the start, then the first known noun; a description ending in "parts" is a group. Spec overrides win (DIN 7603 = sealing ring). Specs read: bore D30/D34/D38/D41, metric and inch threads (M24X1.5, 3/8-24 UNF, NPTF), DIN/ISO numbers, sizes (A10X16X2), CRII variant, HP.
+- Same type: suggested; High with same qty/unit and a shared spec, Medium with one of them, else Low. A conflicting spec (D34 vs D38) blocks the suggestion.
+- Different known types: never suggested. When they sit in the same position (left over in one matched group pair) and share qty/unit or a spec, a High finding "Different part type in the same position" names both parts and the shared spec.
+- Unknown type: the old letter-similarity rule, with abbreviations written out first, Low at best. Groups are never suggested.
+- Run info lists description words found in neither sheet, most frequent first.
+
+**5. Obsolete by description (BITZER US Macola practice).** "OBS-REPLACED BY ...", "REPLACED BY ...", "RPLCD BY ...", "OBS- USE ...", "OBS,SCRAP" / leading "OBS" mark a line obsolete even when Macola's flags and dates say active: "Obsolete by description only" (Review). The replacement number(s) go to "Replaced by (read from the description)" (a trailing "-2K" style suffix is also tried without it). "REPLACES" / "RPLCS" / "RPLS" only record a link (Note), never obsolete.
+- Old and replacement both active on the BOM: "Old and replacement both on BOM" (High); only the replacement is compared (the old part's row is "Replaced in Macola (old part, not compared)", Review) unless the Overrides sheet has the old part with "Compare old part" = Y.
+- SAP carries the old part instead of the replacement: the old part's row is "SAP uses a superseded part" (High) with both numbers; the replacement's row is "Replacement not in SAP (SAP uses the old part)" (Review), so the issue is one High row.
+- SAP carries the replacement while Macola has only the old part: one row joining both, judged as a normal comparison (Match / Converted match / Qty differs) with a note.
+- The old generic "'REPLACED BY' item" anomaly is replaced by these.
+
+**6. Main findings** section at the top of the Summary, by theme with severity, count and example numbers: this model's own phantoms empty in SAP (with the other-model housings that share its parts); empty phantoms on physical parts; kits; packaging not on SAP order; superseded parts used in SAP; old and replacement both on the BOM; different part type in the same position; quantity differences; unit problems; other parts in one system only.
+
+Choices made by Claude, open to change: the seeds are kept inline in `seeds.py` (no extra files for the build); kit and replaced-old-part rows are Review; the SAP kit line gets its own status.

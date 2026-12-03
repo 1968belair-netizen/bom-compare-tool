@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from . import parttypes
 from .categories import categorize
 from .units import KIND_EQUIVALENT, UnitMap, same_qty
 
@@ -60,7 +61,9 @@ LAYER1_COLUMNS = [
     "Macola number",
     "SAP number",
     "Category",
+    "Part type",
     "Macola description",
+    "Replaced by (from description)",
     "Macola qty",
     "Macola unit",
     "SAP description",
@@ -123,8 +126,12 @@ def _fmt_units(units: dict) -> tuple:
     return " + ".join(f"{q:g}" for q in units.values()), " + ".join(units)
 
 
-def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | None = None) -> Layer1Result:
+def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | None = None,
+                   vocab: parttypes.Vocabulary | None = None) -> Layer1Result:
+    """vocab: part types for the 'Part type' / 'Category' columns (matching aids only; descriptions
+    are shown as given)."""
     unit_map = unit_map or UnitMap()
+    vocab = vocab or parttypes.default()
     m_side, s_side = _side(macola), _side(sap)
     m_inactive = macola[macola["is_inactive"].astype(bool)]
     rows = []
@@ -151,7 +158,10 @@ def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | 
             row["SAP description"] = s["desc"]
             row["SAP paths"] = "\n".join(s["paths"])
             row["SAP lines"] = ", ".join(map(str, s["line_ids"]))
-        row["Category"] = categorize(row["Macola description"] or row["SAP description"])
+        shown = row["Macola description"] or row["SAP description"]
+        row["Part type"] = vocab.part_type(shown) or (vocab.part_type(row["SAP description"])
+                                                       if row["SAP description"] else "")
+        row["Category"] = categorize(shown, row["Part type"])
 
         if m and not s:
             row["Status"] = MISSING_IN_SAP
@@ -164,6 +174,8 @@ def compare_layer1(macola: pd.DataFrame, sap: pd.DataFrame, unit_map: UnitMap | 
             row["Status"] = MISSING_IN_MACOLA
         else:
             _judge(row, m["units"], s["units"], unit_map)
+        repl = parttypes.obsolete_note(row["Macola description"]).replaced_by
+        row["Replaced by (from description)"] = ", ".join(repl)
         if s and not m and any(sap.loc[sap["line_id"].isin(s["line_ids"]), "is_phantom"]):
             row["Note"] = (row["Note"] + " " if row["Note"] else "") + "SAP phantom with no components."
         if m and len(inactive):

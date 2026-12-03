@@ -47,7 +47,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
-from . import order_issues, sheets
+from . import findings, order_issues, parttypes, sheets
 from .normalize import normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
@@ -65,10 +65,12 @@ ALL_LINES = "All lines"
 CROSSREF = "Cross-reference"
 OVERRIDES = "Overrides"
 UNIT_MAP = "Unit map"
+PART_TYPES = parttypes.PART_TYPES
+ABBREVIATIONS = parttypes.ABBREVIATIONS
 RUN_INFO = "Run info"
 
 SHEET_ORDER = [SUMMARY, SIDE_BY_SIDE, PARTS, DISCREPANCIES, GROUP_MAP, UNMATCHED, ANOMALIES,
-               INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, RUN_INFO]
+               INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, PART_TYPES, ABBREVIATIONS, RUN_INFO]
 
 SHEET_GUIDE = [
     (SIDE_BY_SIDE, "Both BOMs as trees: Macola left, SAP right, matched parts on the same row."),
@@ -82,6 +84,10 @@ SHEET_GUIDE = [
     (CROSSREF, "Confirmed Macola = SAP number pairs. Edit, then use this report as 'previous report'."),
     (OVERRIDES, "Phantom yes/no corrections. Edit, then use this report as 'previous report'."),
     (UNIT_MAP, "Allowed unit conversions. Edit, then use this report as 'previous report'."),
+    (PART_TYPES, "How descriptions are read into part types (matching only). Edit, then use this report "
+                 "as 'previous report'."),
+    (ABBREVIATIONS, "Abbreviations written out before descriptions are compared (matching only). Edit, then "
+                    "use this report as 'previous report'."),
     (RUN_INFO, "Inputs, settings, line checks and warnings for this run."),
 ]
 
@@ -89,7 +95,7 @@ SHEET_GUIDE = [
 
 ALL_LINES_COLUMNS = [
     "Source", "Line", "Input row", "Level", "Number as given", "Part (matching key)", "Description",
-    "Qty on line", "Qty per model", "Unit", "Phantom", "Phantom evidence", "Has components",
+    "Part type", "Replaced by (from description)", "Qty on line", "Qty per model", "Unit", "Phantom", "Phantom evidence", "Has components",
     "Start date", "End date", "Inactive", "Inactive reason", "Path", "Role",
 ]
 
@@ -116,13 +122,13 @@ GROUP_MAP_COLUMNS = [
 PART_MATCH_COLUMNS = ["Macola part", "SAP part", "Method", "Confidence", "Status", "Detail"]
 
 UNMATCHED_COLUMNS = [
-    "Only in", "Part", "Number as given", "Description", "Qty per model", "Unit", "Category",
+    "Only in", "Part", "Number as given", "Description", "Qty per model", "Unit", "Category", "Part type",
     "Suggested match", "Suggestion detail", "Confirm (Y/N)", "Paths",
 ]
 
 # Default editable sheets. Layer 2 (overrides.py) may define its own; those win.
 CROSSREF_COLUMNS = ["Macola part", "SAP part", "Confirmed", "Source", "Note"]
-OVERRIDE_COLUMNS = ["Source", "Part", "Phantom", "Note"]
+OVERRIDE_COLUMNS = ["Source", "Part", "Phantom", "Note", "Compare old part"]
 
 # Row status on 'Side by side' that are not Layer 1 statuses
 GROUP_SAME = "Group – same number"
@@ -162,6 +168,12 @@ STATUS_FILL = {
     GROUP_ONLY_MACOLA: ORANGE,
     GROUP_ONLY_SAP: ORANGE,
     EXTRA_LINE: YELLOW,
+    findings.EMPTY_PAIR: RED,
+    findings.SAP_SUPERSEDED: RED,
+    findings.KIT_CONTENTS: ORANGE,
+    findings.SAP_KIT: ORANGE,
+    findings.REPLACEMENT_NOT_IN_SAP: ORANGE,
+    findings.OBS_NOT_COMPARED: ORANGE,
 }
 SEVERITY_FILL = {"High": RED, "Review": ORANGE, "": GREEN}
 
@@ -182,6 +194,12 @@ STATUS_MEANING = {
     MISSING_IN_SAP: "In Macola only.",
     MISSING_IN_MACOLA: "In SAP only.",
     INACTIVE_IN_MACOLA: "In SAP, but inactive or out of date in Macola.",
+    findings.EMPTY_PAIR: "SAP has the part only as a phantom with no components; Macola has the part.",
+    findings.SAP_SUPERSEDED: "SAP uses a part Macola replaced (by its description).",
+    findings.KIT_CONTENTS: "Part of a Macola group that SAP has as one kit; the kit's contents aren't in the export.",
+    findings.SAP_KIT: "SAP kit that Macola has as a group (its parts: 'Inside SAP kit').",
+    findings.REPLACEMENT_NOT_IN_SAP: "Macola's replacement part; SAP still uses the old part.",
+    findings.OBS_NOT_COMPARED: "Old part replaced by another part on the same Macola BOM; only the new one is compared.",
 }
 
 NOT_VALIDATED = "Not validated: not for management. The plan 9.4 validation gate has not been passed."
@@ -210,6 +228,8 @@ class ComparisonRun:
     validated: bool = False
     layer2_built: bool = False
     other_model: list = field(default_factory=list)  # order_issues.OtherModelPhantom
+    vocab: parttypes.Vocabulary = field(default_factory=parttypes.default)
+    kits: list = field(default_factory=list)  # (Macola group, SAP kit, parts inside)
     model_equivalences: list = field(default_factory=list)  # (model on the SAP order, same model as)
 
     @property
@@ -366,8 +386,7 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
     gpairs = _group_pairs(group_map)
     for mk, (sk, _st, _d) in gpairs.items():
         xref.setdefault(mk, sk)
-    l1_status = dict(zip(layer1["Part"].astype(str), layer1["Status"])) if not layer1.empty else {}
-    l1_note = dict(zip(layer1["Part"].astype(str), layer1["Note"])) if not layer1.empty else {}
+    l1_status, l1_note = _layer1_lookup(layer1)
 
     pair: dict = {}  # macola line -> sap line
     used: set = set()
@@ -419,6 +438,22 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
     return pd.DataFrame(rows, columns=SIDE_COLUMNS)
 
 
+def _layer1_lookup(layer1: pd.DataFrame) -> tuple:
+    """part key -> status / note; a row joining two numbers (empty-phantom pair, replacement) answers for both."""
+    status, note = {}, {}
+    if layer1.empty:
+        return status, note
+    for _, r in layer1.iterrows():
+        keys = [str(r["Part"])]
+        for col in ("Macola number", "SAP number"):
+            keys += [normalize_part(x, strip_dashes=True, strip_leading_zeros=True)
+                     for x in str(r.get(col, "") or "").split(", ") if x]
+        for k in keys:
+            status.setdefault(k, r["Status"])
+            note.setdefault(k, r["Note"])
+    return status, note
+
+
 def _parent(r):
     p = r["parent_line_id"]
     return None if p is None or pd.isna(p) else int(p)
@@ -463,7 +498,7 @@ def _row_status(m, s, l1_status: dict, l1_note: dict) -> tuple:
         return (GROUP_ONLY_MACOLA if m is not None else GROUP_ONLY_SAP), "No group with this number on the other side."
     key = str(r["part"])
     status = l1_status.get(key, "")
-    if status in (MISSING_IN_SAP, MISSING_IN_MACOLA):
+    if status not in ("", MATCH, CONVERTED_MATCH, QTY_DIFFERS, UNIT_MISMATCH):
         return status, l1_note.get(key, "")
     side = "Macola" if m is not None else "SAP"
     return EXTRA_LINE, (f"{side} has more lines of this part than the other system; "
@@ -472,9 +507,21 @@ def _row_status(m, s, l1_status: dict, l1_note: dict) -> tuple:
 
 # ---------------------------------------------------------------- other tables
 
+def _compare_old(frame) -> set:
+    """Macola part keys the Overrides sheet says to compare although replaced ('Compare old part' = Y)."""
+    if frame is None or getattr(frame, "empty", True) or "Compare old part" not in frame.columns:
+        return set()
+    out = set()
+    for _, r in frame.iterrows():
+        if str(r.get("Compare old part", "")).strip().upper() in ("Y", "YES", "X", "TRUE", "1"):
+            out.add(normalize_part(r.get("Part", ""), strip_dashes=True, strip_leading_zeros=True))
+    return out
+
+
 def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame, macola_inactive: set,
-               other_model: list | None = None) -> pd.DataFrame:
+               other_model: list | None = None, vocab: parttypes.Vocabulary | None = None) -> pd.DataFrame:
     other = {lid: p for p in (other_model or []) for lid in p.line_ids}
+    vocab = vocab or parttypes.default()
     rows = []
     for _, r in pd.concat([macola, sap], ignore_index=True).iterrows():
         inactive = r["source"] == "Macola" and int(r["line_id"]) in macola_inactive
@@ -491,7 +538,9 @@ def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame, macola_inactive: set,
             reason = "Marked obsolete/inactive" if bool(r["is_inactive"]) else "Under an inactive parent"
         rows.append([
             r["source"], int(r["line_id"]), int(r["input_row"]), int(r["level"]), _number_as_given(r), r["part"],
-            r["description"], r["qty_per_parent"], r["qty_extended"], r["unit"],
+            r["description"], vocab.part_type(r["description"]),
+            ", ".join(parttypes.obsolete_note(r["description"]).replaced_by),
+            r["qty_per_parent"], r["qty_extended"], r["unit"],
             "Yes" if r["is_phantom"] else "", r["phantom_evidence"], "Yes" if r["has_children"] else "",
             _date_text(_get(r, "start_date", "")), _date_text(_get(r, "end_date", "")),
             "Yes" if inactive or bool(r["is_inactive"]) else "", reason, r["path"], role,
@@ -539,10 +588,11 @@ def _unmatched(layer1: pd.DataFrame, macola: pd.DataFrame, sap: pd.DataFrame,
     for _, r in layer1[layer1["Status"].isin([MISSING_IN_SAP, MISSING_IN_MACOLA])].iterrows():
         side = "Macola" if r["Status"] == MISSING_IN_SAP else "SAP"
         part = str(r["Part"])
-        s = sugg.get((side, part), [])
+        other = "SAP" if side == "Macola" else "Macola"
+        s = [(given.get((other, x), x), t) for x, t in sugg.get((side, part), [])]
         rows.append([
             side, part, given.get((side, part), part), r[f"{side} description"], r[f"{side} qty"],
-            r[f"{side} unit"], r["Category"], "; ".join(x for x, _ in s), "; ".join(t for _, t in s), "",
+            r[f"{side} unit"], r["Category"], r["Part type"], "; ".join(x for x, _ in s), "; ".join(t for _, t in s), "",
             r[f"{side} paths"],
         ])
     return pd.DataFrame(rows, columns=UNMATCHED_COLUMNS)
@@ -570,7 +620,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    validated_by: str = "", layer2_built: bool | None = None,
                    extra_anomalies: list | None = None, unit_changes: dict | None = None,
                    crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None,
-                   other_model: list | None = None, model_equivalences: list | None = None) -> ComparisonRun:
+                   other_model: list | None = None, model_equivalences: list | None = None,
+                   vocab: parttypes.Vocabulary | None = None) -> ComparisonRun:
     """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing.
 
     other_model: SAP phantoms of other models on the order (order_issues); found here when not given.
@@ -584,7 +635,14 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         other_model = detect_other_model(macola, sap, model_equivalences)
     other_ids = order_issues.other_model_line_ids(other_model)
     sap_compared = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
-    layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map).table, unit_changes)
+    if vocab is None:
+        vocab = parttypes.from_frames(previous_sheets.get(PART_TYPES), previous_sheets.get(ABBREVIATIONS))
+    layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map, vocab).table,
+                                      unit_changes)
+    ov_frame = overrides if overrides is not None else previous_sheets.get(OVERRIDES)
+    refined = findings.refine_layer1(layer1_table, macola.lines, sap_compared, group_map, vocab, unit_map,
+                                     compare_old=_compare_old(ov_frame))
+    layer1_table = refined.table
     disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
 
     anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True), other_ids)
@@ -596,14 +654,16 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
             anomalies = [a for a in anomalies if a.get("type") != "Phantom with no components"]
         anomalies += list(extra_anomalies)
     anomalies += order_issues.anomalies(other_model, sap.lines)
+    anomalies += refined.anomalies
     anom = anomaly_frame(anomalies)
 
     m_inactive = inactive_line_ids(macola.lines)
-    all_lines = _all_lines(macola.lines, sap.lines, m_inactive, other_model)
+    all_lines = _all_lines(macola.lines, sap.lines, m_inactive, other_model, vocab)
     tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive, group_map,
                               other_model=other_model)
     inactive = _inactive_table(macola.lines, sap_compared, m_inactive)
     unmatched = _unmatched(layer1_table, macola.lines, sap.lines, part_matches)
+    unknown = vocab.unknown_words(pd.concat([macola.lines, sap_compared])["description"])
     gm = group_map if group_map is not None else pd.DataFrame(columns=GROUP_MAP_COLUMNS)
 
     checks = check_no_drops(macola, sap, all_lines, layer1_table, tree=tree, inactive=inactive,
@@ -641,6 +701,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     validated = bool(validated_by.strip())
     validation = (f"Validated (plan 9.4 gate signed off by {validated_by.strip()})" if validated
                   else NOT_VALIDATED)
+    info.append(("Words not in 'Part types' / 'Abbreviations'",
+                 ", ".join(f"{w} ({n})" for w, n in unknown.most_common(40)) or "none"))
     info.append(("Validation gate", validation))
 
     run = ComparisonRun(
@@ -651,7 +713,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         overrides=(overrides if overrides is not None
                    else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
         validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
-        model_equivalences=list(model_equivalences),
+        model_equivalences=list(model_equivalences), vocab=vocab, kits=refined.kits,
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     return run
@@ -832,6 +894,9 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     _table(wb, CROSSREF, run.crossref, list(run.crossref.columns), guide[CROSSREF])
     _table(wb, OVERRIDES, run.overrides, list(run.overrides.columns), guide[OVERRIDES])
     _table(wb, UNIT_MAP, run.unit_map.to_frame(), UNIT_MAP_COLUMNS, guide[UNIT_MAP])
+    for name in (PART_TYPES, ABBREVIATIONS):
+        frame = run.vocab.frames.get(name, pd.DataFrame())
+        _table(wb, name, frame, list(frame.columns), guide[name])
     _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"], guide[RUN_INFO])
     _model_equivalences(wb[RUN_INFO], run.model_equivalences)
 
@@ -1056,6 +1121,68 @@ def _side_sheet(wb, run: ComparisonRun, description: str) -> None:
 
 # ---- Summary
 
+def main_findings(run: ComparisonRun) -> list:
+    """(finding, severity, count, examples) grouped by theme for the top of the Summary (jacob, 2026-12-03)."""
+    l1, an = run.side_by_side, run.anomalies
+
+    def rows(mask):
+        return l1[mask] if not l1.empty else l1
+
+    def nums(frame, col="Macola number", alt="SAP number", k=6):
+        vals = [str(a or b) for a, b in zip(frame[col], frame[alt])] if not frame.empty else []
+        return ", ".join(vals[:k]) + (f" … (+{len(vals) - k})" if len(vals) > k else "")
+
+    def anoms(*types):
+        return an[an["Type"].isin(types)] if not an.empty else an
+
+    def parts(frame, k=6):
+        vals = [str(x) for x in frame["Part"]] if not frame.empty else []
+        return ", ".join(vals[:k]) + (f" … (+{len(vals) - k})" if len(vals) > k else "")
+
+    st = l1["Status"] if not l1.empty else pd.Series(dtype=str)
+    from .groups import EMPTY_ASSEMBLY, EMPTY_OTHER, EMPTY_PHYSICAL, UNIT_CHANGE
+    from .matching import DIFFERENT_TYPE
+    own_empty = anoms(EMPTY_ASSEMBLY, EMPTY_OTHER)
+    own_empty = own_empty[own_empty["Source"] == "SAP"] if not own_empty.empty else own_empty
+    sharing = anoms(order_issues.OTHER_MODEL_MATCH)
+    own_text = parts(own_empty)
+    if not sharing.empty:
+        own_text += ("; other-model housings sharing this model's parts: "
+                     + ", ".join(f"{p} ({d})" for p, d in zip(sharing["Part"], sharing["Description"])))
+    physical = anoms(EMPTY_PHYSICAL)
+    pairs = rows(st == findings.EMPTY_PAIR)
+    empty_parts = set(physical["Part"].astype(str)) if not physical.empty else set()
+    empty_parts |= {normalize_part(x, strip_dashes=True, strip_leading_zeros=True) for x in pairs["SAP number"]} \
+        if not pairs.empty else set()
+    kits = rows(st == findings.KIT_CONTENTS)
+    packaging = rows((st == MISSING_IN_SAP) & (l1["Category"] == "Packaging")) if not l1.empty else l1
+    superseded = rows(st.isin([INACTIVE_IN_MACOLA, findings.SAP_SUPERSEDED]))
+    old_and_new = anoms(findings.OLD_AND_REPLACEMENT)
+    diff_type = anoms(DIFFERENT_TYPE)
+    qty = rows(st == QTY_DIFFERS)
+    units = rows(st == UNIT_MISMATCH)
+    unit_change = anoms(UNIT_CHANGE)
+    other_missing = rows(st.isin([MISSING_IN_SAP, MISSING_IN_MACOLA])
+                         & (l1["Category"] != "Packaging")) if not l1.empty else l1
+    kit_text = "; ".join(f"Macola {m} = SAP kit {s} ({n} part(s))" for m, s, n in run.kits if n)
+    return [
+        ("This model's own phantoms empty in SAP", "Review", len(own_empty), own_text),
+        ("Empty phantoms on physical parts", "High", len(empty_parts),
+         ", ".join(sorted(empty_parts)[:6]) + (f"; {len(pairs)} shown on 'Parts compared' as one row with "
+                                                "the Macola part" if len(pairs) else "")),
+        ("Kits: Macola group = one SAP kit (contents not in export)", "Review", len(kits), kit_text),
+        (f"Packaging not on SAP order: {len(packaging)}", "High", len(packaging), nums(packaging)),
+        ("Superseded parts used in SAP (inactive or obsolete by description in Macola)", "High",
+         len(superseded), nums(superseded)),
+        ("Old and replacement part both on the Macola BOM", "High", len(old_and_new), parts(old_and_new)),
+        ("Different part type in the same position", "High", len(diff_type), parts(diff_type)),
+        ("Quantity differences", "High", len(qty), nums(qty)),
+        ("Unit problems (units that can't be converted, unit change across a phantom)", "High",
+         len(units) + len(unit_change), ", ".join(x for x in (nums(units), parts(unit_change)) if x)),
+        ("Other parts in one system only", "High", len(other_missing), nums(other_missing)),
+    ]
+
+
 def _summary_sheet(wb, run: ComparisonRun) -> None:
     ws = wb.create_sheet(SUMMARY)
     s = run.summary or {}
@@ -1100,6 +1227,17 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     ws.row_dimensions[r].height = 30
     r += 1
 
+    section("Main findings")
+    table_header(["Finding", "Severity", "Count", "Examples (part numbers)"], merge_last=True)
+    for label, sev, n, examples in main_findings(run):
+        fill = SEVERITY_FILL.get(sev) if n else None
+        put(r, 1, label, bold=bool(n) and sev == "High", fill=fill, wrap=True)
+        put(r, 2, sev if n else "None", fill=fill)
+        put(r, 3, n, bold=bool(n) and sev == "High", fill=fill)
+        put(r, 4, examples, fill=fill, wrap=True)
+        ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
+        r += 1
+
     section("Run")
     info = dict(run.run_info)
     for label, value in [
@@ -1135,12 +1273,16 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     section("Parts compared (flattened through groups)")
     table_header(["Status", "Severity", "Parts", "What it means"], merge_last=True)
     l1 = run.side_by_side
-    for status in [MISSING_IN_SAP, MISSING_IN_MACOLA, INACTIVE_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH, CONVERTED_MATCH, MATCH]:
+    for status in [MISSING_IN_SAP, MISSING_IN_MACOLA, INACTIVE_IN_MACOLA, QTY_DIFFERS, UNIT_MISMATCH,
+                   *findings.NEW_STATUSES, CONVERTED_MATCH, MATCH]:
         n = int((l1["Status"] == status).sum()) if not l1.empty else 0
+        if not n and status in findings.NEW_STATUSES:
+            continue
         fill = STATUS_FILL[status]
+        sev_s = findings.NEW_SEVERITY.get(status, SEVERITY.get(status, ""))
         put(r, 1, status, fill=fill)
-        put(r, 2, SEVERITY.get(status, "") or "Match", fill=fill)
-        put(r, 3, n, bold=bool(n) and SEVERITY.get(status) == "High", fill=fill)
+        put(r, 2, sev_s or "Match", fill=fill)
+        put(r, 3, n, bold=bool(n) and sev_s == "High", fill=fill)
         put(r, 4, STATUS_MEANING.get(status, ""), fill=fill)
         ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
         r += 1

@@ -26,7 +26,7 @@ def test_leading_zeros_stripped_and_raw_kept(sap):
 
 def test_phantoms_marked(sap):
     phantoms = set(sap.lines.loc[sap.lines["is_phantom"], "part"])
-    assert phantoms == {"70800100", "70800120", "70800200", "70800300", "70800310", "70800400", "70800410", "70800500"}
+    assert phantoms == {"70800100", "70800120", "70800200", "70800300", "70800310", "70800400", "70800410", "70800500", "70800600"}
 
 
 def test_tree_from_order_level_and_path(sap):
@@ -74,7 +74,7 @@ def test_path_can_refer_to_phantom_material():
 
 def test_headers_matched_loosely():
     df = syn.sap_rawdata().rename(columns={"Phantom item": " phantom  ITEM "})
-    assert load_sap_rawdata(df).lines["is_phantom"].sum() == 8
+    assert load_sap_rawdata(df).lines["is_phantom"].sum() == 9
 
 
 def test_missing_required_column():
@@ -98,7 +98,7 @@ def test_reads_xlsx_as_text(tmp_path):
         pd.DataFrame({"x": [1]}).to_excel(w, sheet_name="Header", index=False)
         syn.sap_rawdata().to_excel(w, sheet_name="RawData", index=False)
     s = load_sap_file(path)
-    assert len(s.lines) == 31
+    assert len(s.lines) == 34
     assert s.header["file_model"] == syn.MACOLA_MODEL
 
 

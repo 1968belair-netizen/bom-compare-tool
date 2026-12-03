@@ -7,9 +7,11 @@ Cross-reference   Macola part | SAP part | Confirmed | Source | Note
     types Y in Confirmed to accept a row; only confirmed rows are used as
     matches. Unconfirmed rows are carried forward so nothing typed is lost.
 
-Overrides         Source | Part | Phantom | Note
+Overrides         Source | Part | Phantom | Note | Compare old part
     Phantom = Yes / No overrides the phantom evidence for that part on that
-    side (Macola or SAP). Blank rows are ignored.
+    side (Macola or SAP). Compare old part = Y (Macola rows): a part replaced by
+    another part on the same BOM (by its description) is still compared
+    (findings.py). Phantom may be blank on such a row. Blank rows are ignored.
 
 The untrusted migration mapping file is read with read_mapping(); its rows are
 claims only (matching.py decides what they are worth).
@@ -31,7 +33,7 @@ CROSSREF_SHEET = "Cross-reference"
 OVERRIDES_SHEET = "Overrides"
 
 CROSSREF_COLUMNS = ["Macola part", "SAP part", "Confirmed", "Source", "Note"]
-OVERRIDE_COLUMNS = ["Source", "Part", "Phantom", "Note"]
+OVERRIDE_COLUMNS = ["Source", "Part", "Phantom", "Note", "Compare old part"]
 
 _YES = {"Y", "YES", "X", "TRUE", "1", "JA"}
 _NO = {"N", "NO", "FALSE", "0", "NEIN"}
@@ -136,8 +138,13 @@ def _read_phantom(frame, problems) -> pd.DataFrame:
     for i, r in p.iterrows():
         src = r["Source"].strip().upper()
         val = r["Phantom"].strip().upper()
+        compare = r["Compare old part"].strip().upper()
         if src not in ("MACOLA", "SAP"):
             problems.append(f"Overrides row {i + 2}: Source '{r['Source']}' must be Macola or SAP; row not used.")
+        elif not val and compare in _YES:
+            p.at[i, "Source"] = "Macola" if src == "MACOLA" else "SAP"
+            p.at[i, "Compare old part"] = "Y"
+            keep.append(i)
         elif val not in _YES | _NO:
             problems.append(f"Overrides row {i + 2}: Phantom '{r['Phantom']}' must be Yes or No; row not used.")
         else:
@@ -155,7 +162,7 @@ def apply_phantom_overrides(lines: pd.DataFrame, ov: Overrides) -> pd.DataFrame:
     source = str(lines["source"].iloc[0])
     rules = {}
     for r in ov.phantom.itertuples(index=False):
-        if r.Source == source:
+        if r.Source == source and r.Phantom in ("Yes", "No"):
             rules[normalize_part(r.Part, strip_dashes=True, strip_leading_zeros=(source == "SAP"))] = r.Phantom == "Yes"
     for i, r in lines.iterrows():
         key = normalize_part(r["part"], strip_dashes=True, strip_leading_zeros=(source == "SAP"))
