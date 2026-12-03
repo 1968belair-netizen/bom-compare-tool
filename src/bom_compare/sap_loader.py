@@ -1,0 +1,190 @@
+"""SAP loader: production-order component list (RawData sheet).
+
+Phase 3 of the plan. Reads the RawData sheet, normalizes part numbers
+(text, SAP leading zeros stripped), builds the phantom tree from
+Order level / Order path and marks phantoms (Phantom item = X).
+
+ASSUMPTION (verify on the laptop against the real export): a row with
+Order level L >= 1 and Order path P belongs to the nearest preceding phantom
+row at level L-1 (blank level = 0) whose Order path is also P. If that does
+not resolve, the loader tries P = the phantom's BOM Item, then P = the
+phantom's material number. A row that still does not resolve stays in the
+output at level 1 and is listed as an anomaly (never dropped).
+
+Quantities: in a production order, Requirement Quantity of a phantom's
+component is already the total for the order. qty_extended is therefore
+Requirement Quantity / order quantity, not multiplied through the phantom.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+from .model import finalize
+from .normalize import header_key, normalize_part, normalize_unit, to_number, to_text
+
+RAWDATA_SHEET = "RawData"
+
+# Columns the loader uses. Keys are internal names, values the RawData header.
+SAP_COLUMNS = {
+    "material": "Material",
+    "description": "Material Description",
+    "qty": "Requirement Quantity",
+    "unit": "Base Unit of Measure",
+    "phantom": "Phantom item",
+    "order_level": "Order level",
+    "order_path": "Order path",
+    "reservation_item": "Item number of reservation",
+    "bom_item": "BOM Item",
+}
+REQUIRED = ["material", "qty", "unit", "phantom", "order_level", "order_path"]
+OPTIONAL_HEADER_COLUMNS = {"order": "Order", "plant": "Plant"}
+
+FILE_NAME_PATTERN = re.compile(
+    r"^(?P<model>.+?)_BoM_(?P<material>[^_]+)_(?P<plant>[^_]+)_(?P<date>\d{8})$", re.IGNORECASE
+)
+
+
+@dataclass
+class SapBom:
+    lines: pd.DataFrame
+    header: dict = field(default_factory=dict)
+    anomalies: list = field(default_factory=list)  # list of dicts
+    warnings: list = field(default_factory=list)
+    raw_row_count: int = 0
+
+
+def parse_file_name(path) -> dict:
+    """<MacolaModel>_BoM_<SAPmaterial>_<plant>_<date>.xlsx -> pairing info."""
+    stem = Path(path).stem
+    m = FILE_NAME_PATTERN.match(stem)
+    if not m:
+        return {}
+    info = m.groupdict()
+    info["material"] = normalize_part(info["material"], strip_leading_zeros=True)
+    return info
+
+
+def read_rawdata(path, sheet: str = RAWDATA_SHEET) -> pd.DataFrame:
+    """Read the RawData sheet as text, so part numbers keep their form."""
+    return pd.read_excel(path, sheet_name=sheet, dtype=str)
+
+
+def _resolve_columns(frame: pd.DataFrame) -> tuple[dict, list]:
+    by_key = {header_key(c): c for c in frame.columns}
+    resolved, missing = {}, []
+    for internal, header in {**SAP_COLUMNS, **OPTIONAL_HEADER_COLUMNS}.items():
+        col = by_key.get(header_key(header))
+        if col is not None:
+            resolved[internal] = col
+        elif internal in REQUIRED:
+            missing.append(header)
+    return resolved, missing
+
+
+def _level(value) -> int:
+    text = to_text(value)
+    if not text:
+        return 0
+    return int(to_number(text))
+
+
+def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: str = "") -> SapBom:
+    """Build the normalized SAP line table from a RawData DataFrame."""
+    cols, missing = _resolve_columns(frame)
+    if missing:
+        raise ValueError(f"RawData is missing required columns: {missing}")
+    if not order_qty:
+        raise ValueError("order_qty must be non-zero")
+
+    result = SapBom(lines=pd.DataFrame(), raw_row_count=len(frame))
+    records = []
+    for i, (_, row) in enumerate(frame.iterrows()):
+        raw_material = to_text(row[cols["material"]])
+        records.append(
+            {
+                "line_id": i + 1,
+                "input_row": i + 2,  # +1 for header, +1 for 1-based
+                "part": normalize_part(raw_material, strip_leading_zeros=True),
+                "part_raw": raw_material,
+                "description": to_text(row[cols["description"]]) if "description" in cols else "",
+                "qty_per_parent": to_number(row[cols["qty"]]),
+                "unit": normalize_unit(row[cols["unit"]]),
+                "is_phantom": to_text(row[cols["phantom"]]).upper() == "X",
+                "order_level": _level(row[cols["order_level"]]),
+                "order_path": to_text(row[cols["order_path"]]),
+                "bom_item": to_text(row[cols["bom_item"]]) if "bom_item" in cols else "",
+            }
+        )
+
+    by_id = {r["line_id"]: r for r in records}
+    for r in records:
+        r["parent_line_id"] = None
+        if r["order_level"] == 0:
+            continue
+        parent = _find_parent(records, r)
+        if parent is None:
+            result.anomalies.append(
+                {
+                    "source": "SAP",
+                    "type": "Order path not resolved",
+                    "part": r["part"],
+                    "line_id": r["line_id"],
+                    "detail": f"Order level {r['order_level']}, Order path '{r['order_path']}': "
+                    "no matching phantom; kept at level 1",
+                }
+            )
+        else:
+            r["parent_line_id"] = parent["line_id"]
+
+    # level and path from the resolved tree
+    for r in records:
+        chain, cur = [], r
+        while cur is not None:
+            chain.append(cur["part"])
+            cur = by_id.get(cur["parent_line_id"]) if cur["parent_line_id"] else None
+        r["level"] = len(chain)
+        r["path"] = " > ".join(reversed(chain))
+        r["qty_extended"] = r["qty_per_parent"] / order_qty
+        r["phantom_evidence"] = "SAP Phantom item = X" if r["is_phantom"] else ""
+        r["source"] = "SAP"
+
+    result.lines = finalize(pd.DataFrame(records))
+
+    header = {"order_qty": order_qty, "source_file": source_name}
+    for key in ("order", "plant"):
+        if key in cols:
+            vals = sorted({to_text(v) for v in frame[cols[key]] if to_text(v)})
+            header[key] = ", ".join(vals)
+    if source_name:
+        header.update({f"file_{k}": v for k, v in parse_file_name(source_name).items()})
+    result.header = header
+    return result
+
+
+def _find_parent(records: list, row: dict):
+    """Nearest preceding phantom one level up whose path/BOM item/material = Order path."""
+    want_level = row["order_level"] - 1
+    path = row["order_path"]
+    norm_path = normalize_part(path, strip_leading_zeros=True)
+    preceding = [r for r in records if r["line_id"] < row["line_id"]]
+    following = [r for r in records if r["line_id"] > row["line_id"]]
+    candidates_in_order = list(reversed(preceding)) + following
+    for test in (
+        lambda p: p["order_path"] == path,
+        lambda p: p["bom_item"] and p["bom_item"] == path,
+        lambda p: p["part"] == norm_path,
+    ):
+        for p in candidates_in_order:
+            if p["is_phantom"] and p["order_level"] == want_level and test(p):
+                return p
+    return None
+
+
+def load_sap_file(path, order_qty: float = 1.0) -> SapBom:
+    frame = read_rawdata(path)
+    return load_sap_rawdata(frame, order_qty=order_qty, source_name=Path(path).name)
