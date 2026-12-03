@@ -24,3 +24,16 @@ def macola():
 @pytest.fixture
 def run(macola, sap):
     return run_comparison(macola, sap)
+
+
+@pytest.fixture(autouse=True)
+def _logs_in_tmp(tmp_path_factory, monkeypatch):
+    """The form and app write bomcompare_log.txt / bomcompare_crash.txt; keep them out of local\\."""
+    logdir = tmp_path_factory.mktemp("bomcompare_logs")
+    monkeypatch.setenv("BOMCOMPARE_LOG_DIR", str(logdir))
+    yield logdir
+    from bom_compare.ui.appfiles import log
+
+    for h in list(log.handlers):  # release the file so tmp cleanup works on Windows
+        log.removeHandler(h)
+        h.close()

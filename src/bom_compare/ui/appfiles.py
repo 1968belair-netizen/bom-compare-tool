@@ -28,8 +28,15 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+LOG_DIR_ENV = "BOMCOMPARE_LOG_DIR"
+
+
 def app_dir() -> Path:
-    """Folder that holds BOMCompare.exe (packaged), or the repository's local\\ folder (source)."""
+    """Folder for the log and crash files: BOMCOMPARE_LOG_DIR if set (tests use tmp_path),
+    else the folder that holds BOMCompare.exe (packaged), else the repository's local\\ folder (source)."""
+    override = os.environ.get(LOG_DIR_ENV, "").strip()
+    if override:
+        return Path(override)
     if is_frozen():
         return Path(sys.executable).resolve().parent
     root = Path(__file__).resolve().parents[3]
