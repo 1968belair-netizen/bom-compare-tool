@@ -329,3 +329,23 @@ def test_main_findings_unit_problems_counted_once(macola, sap):
     assert found[label][1] == 1 and found[label][2] == "70000150"  # mismatch row + unit change: one part
     labels = [x[0] for x in rp.main_findings(r)]
     assert labels.index(label) == labels.index([x for x in labels if x.startswith("Packaging")][0]) + 5
+
+
+def test_main_findings_pair_note_counts_only_its_own_theme(macola, sap):
+    # laptop rerun 2026-12-03: note said "9 of them" under 8 physical phantoms; a piston phantom
+    # (not physical) paired with a Macola part was counted there too
+    from bom_compare import groups as G
+    _, r = _findings_run(macola, sap, [
+        {"source": "SAP", "type": G.EMPTY_PHYSICAL, "severity": "High", "part": "30807159", "line_id": 1},
+        {"source": "SAP", "type": G.EMPTY_OTHER, "part": "30809143", "line_id": 2},
+    ])
+    extra = pd.DataFrame([
+        {"Part": "70000001", "Macola number": "70000001", "SAP number": "000000000030807159",
+         "Status": rp.findings.EMPTY_PAIR, "Category": ""},
+        {"Part": "302700-43", "Macola number": "302700-43", "SAP number": "30809143",
+         "Status": rp.findings.EMPTY_PAIR, "Category": ""},
+    ])
+    r.side_by_side = pd.concat([r.side_by_side, extra], ignore_index=True)
+    found = {label: (n, ex) for label, _sev, n, ex in rp.main_findings(r)}
+    assert "1 of these 1 paired" in found["Empty phantoms on physical parts"][1]
+    assert "1 of these 1 paired" in found["This model's own phantoms empty in SAP"][1]

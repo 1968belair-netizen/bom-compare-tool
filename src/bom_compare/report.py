@@ -48,7 +48,7 @@ from .compare import (
     layer1_leaf_ids,
 )
 from . import findings, order_issues, parttypes, sheets
-from .normalize import normalize_part
+from .normalize import match_key, normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
 # ---------------------------------------------------------------- sheet names
@@ -1151,6 +1151,17 @@ def main_findings(run: ComparisonRun) -> list:
         own_empty = own_empty.drop_duplicates("Part")
     sharing = anoms(order_issues.OTHER_MODEL_MATCH)
     pairs = rows(st == findings.EMPTY_PAIR)
+    # a pair row is one SAP empty phantom + one Macola part; split by the empty-phantom theme it belongs to
+    pair_sap = [match_key(x) for x in pairs["SAP number"]] if not pairs.empty else []
+    pairs_physical = sum(1 for k in pair_sap if k in physical_parts)
+    own_parts = set(own_empty["Part"].astype(str)) if not own_empty.empty else set()
+    pairs_own = sum(1 for k in pair_sap if k in own_parts)
+
+    def paired(n, of):
+        if not n:
+            return ""
+        return (f"; {n} of these {of} paired on 'Parts compared' with a Macola part "
+                f"(one row each, status '{findings.EMPTY_PAIR}')")
     kits = rows(st == findings.KIT_CONTENTS)
     packaging = rows((st == MISSING_IN_SAP) & (l1["Category"] == "Packaging")) if not l1.empty else l1
     superseded = rows(st.isin([INACTIVE_IN_MACOLA, findings.SAP_SUPERSEDED]))
@@ -1170,13 +1181,13 @@ def main_findings(run: ComparisonRun) -> list:
     unit_parts, unit_examples = set(unit_examples), list(unit_examples.values())
     kit_text = "; ".join(f"Macola {m} = SAP kit {s} ({n} part(s))" for m, s, n in run.kits if n)
     return [
-        ("This model's own phantoms empty in SAP", "Review", len(own_empty), parts(own_empty)),
+        ("This model's own phantoms empty in SAP", "Review", len(own_empty),
+         parts(own_empty) + paired(pairs_own, len(own_empty))),
         ("   Shares its parts: other-model housings holding this model's group contents", "Review",
          len(sharing), ", ".join(f"{p} ({d})" for p, d in zip(sharing["Part"], sharing["Description"]))
          if not sharing.empty else ""),
         ("Empty phantoms on physical parts", "High", len(physical),
-         parts(physical) + (f"; {len(pairs)} of them shown on 'Parts compared' as one row with the Macola part"
-                            if len(pairs) else "")),
+         parts(physical) + paired(pairs_physical, len(physical))),
         ("Kits: Macola group = one SAP kit (contents not in export)", "Review", len(kits), kit_text),
         (f"Packaging not on SAP order: {len(packaging)}", "High", len(packaging), nums(packaging)),
         ("Superseded parts used in SAP (inactive or obsolete by description in Macola)", "High",

@@ -196,3 +196,7 @@ Choices made by Claude, open to change: the seeds are kept inline in `seeds.py` 
 - Each empty phantom counts in one theme: "Empty phantoms on physical parts" wins over "own phantoms empty", and its count equals the number of those anomalies.
 - Other-model housings that hold this model's group contents are a separate "Shares its parts" line under "own phantoms empty".
 - Unit problems count each part once (a unit-mismatch row and a unit-change finding on the same part).
+
+## Empty-phantom pair note (laptop rerun, 2026-12-03)
+- The note on "Empty phantoms on physical parts" said "9 of them shown on 'Parts compared'" under a count of 8. The 9 counted every empty-phantom pair row, including phantoms in the "own phantoms empty" theme (for example a piston phantom paired with 302700-43).
+- Each theme's note now counts only its own phantoms: "N of these M paired on 'Parts compared' with a Macola part (one row each, status 'In SAP only as an empty phantom')".

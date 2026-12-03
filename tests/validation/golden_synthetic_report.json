@@ -8,7 +8,7 @@
   ["Finding", "Severity", "Count", "Examples (part numbers)", null, null],
   ["This model's own phantoms empty in SAP", "Review", 1, "70800200", null, null],
   ["   Shares its parts: other-model housings holding this model's group contents", "Review", 1, "70800500 (Housing TSTU-100)", null, null],
-  ["Empty phantoms on physical parts", "High", 1, "70800600; 1 of them shown on 'Parts compared' as one row with the Macola part", null, null],
+  ["Empty phantoms on physical parts", "High", 1, "70800600; 1 of these 1 paired on 'Parts compared' with a Macola part (one row each, status 'In SAP only as an empty phantom')", null, null],
   ["Kits: Macola group = one SAP kit (contents not in export)", "Review", 5, "Macola 70000102 = SAP kit 000000000070000102 (3 part(s)); Macola 70000110 = SAP kit 000000000070000110 (2 part(s))", null, null],
   ["Packaging not on SAP order: 2", "High", 2, "70000190, 70000192", null, null],
   ["Superseded parts used in SAP (inactive or obsolete by description in Macola)", "High", 2, "70000195, 70000185", null, null],
