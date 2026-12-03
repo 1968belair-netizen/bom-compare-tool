@@ -30,7 +30,7 @@ class FormValues:
     sap_file: str = ""
     as_of: str = ""                    # YYYY-MM-DD; blank = today
     previous_report: str = ""
-    order_qty: str = "1"
+    order_qty: str = ""                # blank = from the SAP file (RawHeader), else 1
     out_folder: str = ""
 
 
@@ -85,12 +85,7 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
     previous = None
     if v.previous_report.strip():
         previous = _existing_file(v.previous_report, "previous report", (".xlsx", ".xlsm"))
-    try:
-        order_qty = float((v.order_qty or "1").replace(",", "."))
-    except ValueError:
-        raise InputError(f"Order quantity '{v.order_qty}' is not a number.") from None
-    if order_qty <= 0:
-        raise InputError("Order quantity must be more than 0.")
+    order_qty = _order_qty(v.order_qty)
     folder = Path(v.out_folder.strip()) if v.out_folder.strip() else default_out_folder()
     stamp = (now or _dt.datetime.now()).strftime("%Y%m%d_%H%M%S")
     out = folder / f"BOM_compare_{safe_name(label)}_{stamp}.xlsx"
@@ -98,6 +93,25 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
         sap_file=sap, macola_file=macola_file, live_model=live_model, as_of=as_of,
         previous_report=previous, order_qty=order_qty, out=out,
     )
+
+
+def _blank_order_qty():
+    """What the pipeline wants for "not typed": None once it reads RawHeader (PR #14), else 1."""
+    f = getattr(backend.RunOptions, "__dataclass_fields__", {}).get("order_qty")
+    return None if f is not None and f.default is None else 1.0
+
+
+def _order_qty(text: str):
+    text = (text or "").strip()
+    if not text:
+        return _blank_order_qty()
+    try:
+        qty = float(text.replace(",", "."))
+    except ValueError:
+        raise InputError(f"Order quantity '{text}' is not a number.") from None
+    if qty <= 0:
+        raise InputError("Order quantity must be more than 0.")
+    return qty
 
 
 def friendly_error(exc: BaseException) -> str:

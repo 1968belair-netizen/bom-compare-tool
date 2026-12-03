@@ -41,7 +41,7 @@ class BomCompareForm(ttk.Frame):
         self.sap_file = tk.StringVar()
         self.as_of = tk.StringVar(value=_dt.date.today().strftime("%Y-%m-%d"))
         self.previous = tk.StringVar()
-        self.order_qty = tk.StringVar(value="1")
+        self.order_qty = tk.StringVar(value="")
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
@@ -96,7 +96,7 @@ class BomCompareForm(ttk.Frame):
         self._labeled(row, "4. Previous report (optional)", self.previous, browse=lambda: self._pick_file(
             self.previous, "Previous report (cross-reference, overrides, unit map)", [("Excel", "*.xlsx *.xlsm")]))
         row += 1
-        self._labeled(row, "SAP order quantity", self.order_qty, browse=None, width=8)
+        self._labeled(row, "SAP order qty (blank = from file)", self.order_qty, browse=None, width=8)
         row += 1
         self._labeled(row, "Output folder", self.out_folder, browse=self._pick_folder)
         row += 1

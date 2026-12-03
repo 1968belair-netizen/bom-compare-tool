@@ -39,7 +39,7 @@ unpacking into %TEMP%, no UPX compression, no subprocess calls) to keep this unl
 2. **As-of date**: leave today's date, or type another date as `YYYY-MM-DD`.
 3. **SAP export**: click **Browse...** and pick the production-order export (`.xlsx` with the `RawData` sheet).
 4. **Previous report** (optional): pick an earlier report to reuse its cross-reference, overrides and unit map.
-5. **SAP order quantity**: leave `1` unless the SAP order was for more than one unit.
+5. **SAP order qty**: leave it blank to use the quantity in the SAP export (or 1). Type a number only to override it.
 6. **Output folder**: defaults to `Documents\BOM Comparison Output`.
 7. Click **Compare**. The window stays usable while it works. When it says **Done**, click **Open output folder**.
 8. If something is wrong, the message under the buttons says what, and the box below shows details to send to Claude.

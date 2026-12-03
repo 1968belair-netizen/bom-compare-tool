@@ -329,3 +329,11 @@ def test_pipeline_errors_shown_plainly():
     from bom_compare.pipeline import PipelineError
 
     assert controller.friendly_error(PipelineError("Close the report in Excel.")) == "Close the report in Excel."
+
+
+def test_blank_order_qty_defers_to_pipeline(files, tmp_path):
+    sap, mac = files
+    opts = controller.build_options(_values(sap, mac, tmp_path, order_qty=""))
+    default = backend.RunOptions.__dataclass_fields__["order_qty"].default
+    assert opts.order_qty == (None if default is None else 1.0)
+    assert controller.build_options(_values(sap, mac, tmp_path, order_qty="3")).order_qty == 3.0
