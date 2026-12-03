@@ -446,6 +446,17 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
         active_parents = {int(p) for p in active["parent_line_id"] if p is not None and not pd.isna(p)}
         leaves = set(active["line_id"].astype(int)) - active_parents
         inactive_ids = set(lines.loc[inactive_mask, "line_id"].astype(int))
+        # Lines under a phantom of another model on the SAP order are reported as one order-issue
+        # finding per phantom instead of being compared. 'All lines' must mark whole phantom subtrees.
+        other = {int(i) for i, role in zip(listed["Line"], listed.get("Role", [""] * len(listed)))
+                 if to_text(role).startswith("Other-model phantom")}
+        if other:
+            parent = {int(r["line_id"]): (None if r["parent_line_id"] is None or pd.isna(r["parent_line_id"])
+                                          else int(r["parent_line_id"])) for _, r in lines.iterrows()}
+            partial = sorted(i for i, p in parent.items() if p in other and i not in other)
+            res.add(f"{name}: other-model phantom lines marked as whole groups", not partial,
+                    f"{len(other)} line(s) not compared (order issue)" + _ids_note(unmarked_children=partial))
+            leaves -= other
         refs = [int(x) for cell in layer1[ref_col] if to_text(cell) for x in to_text(cell).split(",")]
         dupes = sorted({x for x in refs if refs.count(x) > 1})
         missing = sorted(leaves - set(refs))

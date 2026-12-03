@@ -21,8 +21,10 @@ from typing import Callable
 
 import pandas as pd
 
+from . import order_issues
 from .macola_loader import load_macola_frame
-from .report import CROSSREF, OVERRIDES, UNIT_MAP, ComparisonRun, run_comparison, write_workbook
+from .report import (CROSSREF, OVERRIDES, UNIT_MAP, ComparisonRun, detect_other_model, run_comparison,
+                     write_workbook)
 from .sap_loader import load_sap_file
 from .units import DEFAULT_TOLERANCE, UnitMap
 from .validation import check_workbook_lines
@@ -112,7 +114,7 @@ def run_full(opts: RunOptions) -> RunResult:
         macola, sap, unit_map, as_of=as_of, part_matches=l2.part_matches, group_map=l2.group_map,
         previous_sheets=previous_sheets, extra_info=extra_info, validated_by=opts.validated_by,
         layer2_built=l2.group_map is not None, extra_anomalies=l2.anomalies, unit_changes=l2.unit_changes,
-        crossref=l2.crossref, overrides=l2.overrides,
+        crossref=l2.crossref, overrides=l2.overrides, other_model=l2.other_model,
     )
 
     out = output_path(opts.out, model, sap.header)
@@ -231,6 +233,7 @@ class Layer2Out:
     crossref: pd.DataFrame | None = None
     overrides: pd.DataFrame | None = None
     notes: list | None = None
+    other_model: list | None = None
 
 
 def _has_rows(obj, attr: str) -> bool:
@@ -251,20 +254,24 @@ def _layer2(macola, sap, previous_report, unit_map) -> Layer2Out:
             macola.lines = ov_mod.apply_phantom_overrides(macola.lines, ov)
             sap.lines = ov_mod.apply_phantom_overrides(sap.lines, ov)
         out.overrides = ov.phantom
+    # Lines under phantoms of other models on the order (order issue) are not matched either
+    out.other_model = detect_other_model(macola, sap)
+    other_ids = order_issues.other_model_line_ids(out.other_model)
+    sap_l2 = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     if matching is None or groups is None:
         return out
     if hasattr(matching, "run_layer2"):
-        res = matching.run_layer2(macola.lines, sap.lines, crossref=ov if _has_rows(ov, "crossref") else None,
+        res = matching.run_layer2(macola.lines, sap_l2, crossref=ov if _has_rows(ov, "crossref") else None,
                                   unit_map=unit_map)
         out.part_matches, out.group_map = res.parts, res.groups
     else:
-        out.part_matches = matching.match_parts(macola.lines, sap.lines)
-        out.group_map = groups.match_groups(macola.lines, sap.lines, out.part_matches)
+        out.part_matches = matching.match_parts(macola.lines, sap_l2)
+        out.group_map = groups.match_groups(macola.lines, sap_l2, out.part_matches)
     if hasattr(groups, "group_anomalies"):
-        out.anomalies = groups.group_anomalies(macola.lines, sap.lines, unit_map)
+        out.anomalies = groups.group_anomalies(macola.lines, sap_l2, unit_map)
     if hasattr(groups, "unit_change_lines"):
         out.unit_changes = {(lines["source"].iloc[0], int(lid)): detail
-                            for lines in (macola.lines, sap.lines) if not lines.empty
+                            for lines in (macola.lines, sap_l2) if not lines.empty
                             for lid, detail in groups.unit_change_lines(lines, unit_map).items()}
     if ov_mod is not None and hasattr(ov_mod, "crossref_for_report"):
         out.crossref = ov_mod.crossref_for_report(ov, out.part_matches)

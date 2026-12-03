@@ -122,3 +122,15 @@ Options: (a) `Documents\BOM Comparison Output`; (b) an `output` folder next to t
 **E5. Waiting known cases.** Cases for features not merged yet are `xfail(strict=True)`, so they turn into failures the moment the feature works and the marker must be removed. Options: (a) strict (forces cleanup, may surprise the merging thread); (b) non-strict (silent). **Recommended: (a)**. The thread whose merge flips a case drops its marker in the same PR, or E does right after. Went with (a).
 
 **E6. Pipeline hook.** `validation.check_workbook_lines(path, macola, sap)` re-reads the written workbook. Options: (a) C's `pipeline.run` calls it after writing and stops on failure; (b) only the `validate report` command runs it. **Recommended: (a)**, so every real run gets both checks. Left to C; available now.
+
+## jacob, 2026-12-03 (afternoon)
+
+**Printed report date for 4HTE-15-2NU-0K: 2026-12-02** (the export file was last saved that day; jacob is confirming with his boss). Validation against that printed report uses 2026-12-02 as the printed date.
+
+**Printed report column J ("second item number") is not Macola data.** It is jacob's boss's own CONCATENATE formula. Ignore it (this replaces the "display truncation" reading in plan 9.6.7).
+
+**Other-model phantoms on the SAP order (order issue).** An SAP phantom whose description names a model (family + size, e.g. `4JTEU-15L`, `4HTEU-20L`), none of which is the model being compared, is an "Other-model phantom (order issue)". A trailing `U` on the family is ignored (`4HTEU-15` = `4HTE-15`); a phantom whose description names no model is never flagged. The phantom and every line under it:
+- are tagged "Other-model phantom (order issue): <model>" on 'All lines' and shown on 'Side by side' (grey), never paired with Macola lines;
+- are not compared in Layer 1 or Layer 2 and are left out of 'Discrepancies', with a note at the bottom of that sheet counting how many lines were moved and why;
+- appear as ONE High finding per phantom on 'Anomalies' and in the Summary's "Order issues" list (model and line count).
+The Summary's Headline shows "Real differences (high-severity parts)" and "Other-model phantom lines (order issue)" as separate counts. The no-drop checks (report and `validation.check_workbook_lines`) accept these lines as not compared only when whole phantom groups are tagged on 'All lines'. Built in `order_issues.py`.

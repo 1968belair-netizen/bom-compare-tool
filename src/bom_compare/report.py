@@ -47,6 +47,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
+from . import order_issues
 from .normalize import normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
@@ -147,6 +148,7 @@ STATUS_FILL = {
     MISSING_IN_SAP: RED,
     MISSING_IN_MACOLA: RED,
     INACTIVE_IN_MACOLA: RED,
+    order_issues.OTHER_MODEL: GREY,
     GROUP_SAME: BLUE,
     TYPE_DIFFERS: YELLOW,
     GROUP_ONLY_MACOLA: RED,
@@ -198,6 +200,11 @@ class ComparisonRun:
     validation: str = NOT_VALIDATED
     validated: bool = False
     layer2_built: bool = False
+    other_model: list = field(default_factory=list)  # order_issues.OtherModelPhantom
+
+    @property
+    def other_model_line_count(self) -> int:
+        return sum(p.line_count for p in self.other_model)
 
     @property
     def layer1(self) -> pd.DataFrame:
@@ -321,7 +328,8 @@ def _group_pairs(group_map: pd.DataFrame | None) -> dict:
 def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataFrame,
                        part_matches: pd.DataFrame | None = None,
                        macola_inactive: set | None = None,
-                       group_map: pd.DataFrame | None = None) -> pd.DataFrame:
+                       group_map: pd.DataFrame | None = None,
+                       other_model: list | None = None) -> pd.DataFrame:
     """Align the two trees on matched parts.
 
     Walks the Macola tree depth-first. Each Macola line is paired with an unused
@@ -337,8 +345,10 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
     s_order = _tree_order(sap) if not sap.empty else []
     s_pos = {lid: i for i, lid in enumerate(s_order)}
     s_by_part: dict = {}
+    other = {lid: p for p in (other_model or []) for lid in p.line_ids}
     for lid in s_order:
-        s_by_part.setdefault(str(s_by_id[lid]["part"]), []).append(lid)
+        if lid not in other:  # never pair a Macola line with a line from another model's phantom
+            s_by_part.setdefault(str(s_by_id[lid]["part"]), []).append(lid)
 
     xref = _accepted_pairs(part_matches)
     gpairs = _group_pairs(group_map)
@@ -371,7 +381,12 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
         while j < upto:
             sid = s_order[j]
             if sid not in used and sid not in emitted_sap:
-                rows.append(_side_row(None, s_by_id[sid], l1_status, l1_note))
+                row = _side_row(None, s_by_id[sid], l1_status, l1_note)
+                if sid in other:
+                    row[SIDE_COLUMNS.index("Status")] = order_issues.OTHER_MODEL
+                    row[SIDE_COLUMNS.index("Note")] = (f"From phantom {other[sid].number} ({other[sid].model}); "
+                                                       "not compared.")
+                rows.append(row)
                 emitted_sap.add(sid)
             j += 1
 
@@ -445,11 +460,15 @@ def _row_status(m, s, l1_status: dict, l1_note: dict) -> tuple:
 
 # ---------------------------------------------------------------- other tables
 
-def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame, macola_inactive: set) -> pd.DataFrame:
+def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame, macola_inactive: set,
+               other_model: list | None = None) -> pd.DataFrame:
+    other = {lid: p for p in (other_model or []) for lid in p.line_ids}
     rows = []
     for _, r in pd.concat([macola, sap], ignore_index=True).iterrows():
         inactive = r["source"] == "Macola" and int(r["line_id"]) in macola_inactive
-        if inactive:
+        if r["source"] == "SAP" and int(r["line_id"]) in other:
+            role = f"{order_issues.OTHER_MODEL}: {other[int(r['line_id'])].model}"
+        elif inactive:
             role = "Inactive in Macola (not compared)"
         elif r["has_children"]:
             role = "Group (flattened)"
@@ -538,11 +557,20 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    previous_sheets: dict | None = None, extra_info: list | None = None,
                    validated_by: str = "", layer2_built: bool | None = None,
                    extra_anomalies: list | None = None, unit_changes: dict | None = None,
-                   crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None) -> ComparisonRun:
-    """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing."""
+                   crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None,
+                   other_model: list | None = None) -> ComparisonRun:
+    """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing.
+
+    other_model: SAP phantoms of other models on the order (order_issues); found here when not given.
+    Their lines are left out of the part comparison and reported as one High finding per phantom.
+    """
     unit_map = unit_map or UnitMap()
     previous_sheets = previous_sheets or {}
-    layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap.lines, unit_map).table, unit_changes)
+    if other_model is None:
+        other_model = detect_other_model(macola, sap)
+    other_ids = order_issues.other_model_line_ids(other_model)
+    sap_compared = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
+    layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map).table, unit_changes)
     disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
 
     anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True))
@@ -553,16 +581,19 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         if any("empty" in str(a.get("type", "")).lower() for a in extra_anomalies):
             anomalies = [a for a in anomalies if a.get("type") != "Phantom with no components"]
         anomalies += list(extra_anomalies)
+    anomalies += order_issues.anomalies(other_model, sap.lines)
     anom = anomaly_frame(anomalies)
 
     m_inactive = inactive_line_ids(macola.lines)
-    all_lines = _all_lines(macola.lines, sap.lines, m_inactive)
-    tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive, group_map)
-    inactive = _inactive_table(macola.lines, sap.lines, m_inactive)
+    all_lines = _all_lines(macola.lines, sap.lines, m_inactive, other_model)
+    tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive, group_map,
+                              other_model=other_model)
+    inactive = _inactive_table(macola.lines, sap_compared, m_inactive)
     unmatched = _unmatched(layer1_table, macola.lines, sap.lines, part_matches)
     gm = group_map if group_map is not None else pd.DataFrame(columns=GROUP_MAP_COLUMNS)
 
-    checks = check_no_drops(macola, sap, all_lines, layer1_table, tree=tree, inactive=inactive)
+    checks = check_no_drops(macola, sap, all_lines, layer1_table, tree=tree, inactive=inactive,
+                            sap_not_compared=other_ids)
 
     model = getattr(macola, "model", "") or ""
     info = [
@@ -583,6 +614,9 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         info.append((f"  {status}", int((layer1_table["Status"] == status).sum())))
     info.append(("Anomalies", len(anom)))
     info.append(("Inactive Macola lines (not compared)", len(inactive)))
+    info.append((f"{order_issues.OTHER_MODEL}s", len(other_model)))
+    info.append(("Lines moved out of Discrepancies", f"{len(other_ids)} SAP line(s) under other-model phantoms "
+                 "(order issue, one High finding per phantom on 'Anomalies')" if other_ids else "0"))
     info += checks
     for w in macola.warnings + sap.warnings:
         info.append(("WARNING", w))
@@ -602,10 +636,18 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         crossref=crossref if crossref is not None else _editable(previous_sheets.get(CROSSREF), CROSSREF_COLUMNS),
         overrides=(overrides if overrides is not None
                    else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
-        validation=validation, validated=validated, layer2_built=built,
+        validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     return run
+
+
+def detect_other_model(macola, sap) -> list:
+    """Other-model phantoms on the SAP order, judged against the Macola model and the SAP header text."""
+    hdr = sap.header
+    own = order_issues.own_models(getattr(macola, "model", ""), hdr.get("material_description", ""),
+                                  hdr.get("file_model", ""))
+    return order_issues.find_other_model_phantoms(sap.lines, own)
 
 
 UNIT_CHANGE_NOTE = "Unit change across a phantom"
@@ -646,7 +688,8 @@ def anomaly_frame(anomalies: list) -> pd.DataFrame:
 
 
 def check_no_drops(macola, sap, all_lines: pd.DataFrame, side: pd.DataFrame,
-                   tree: pd.DataFrame | None = None, inactive: pd.DataFrame | None = None) -> list:
+                   tree: pd.DataFrame | None = None, inactive: pd.DataFrame | None = None,
+                   sap_not_compared: set | None = None) -> list:
     """Plan 9.4 step 4: every input line appears exactly once in the output.
 
     - 'All lines' lists every input line of both systems exactly once.
@@ -664,7 +707,7 @@ def check_no_drops(macola, sap, all_lines: pd.DataFrame, side: pd.DataFrame,
         if sorted(listed) != expected:
             raise NoSilentDropsError(f"{name}: {len(listed)} lines in 'All lines', {bom.raw_row_count} in input")
 
-        skip = m_inactive if name == "Macola" else set()
+        skip = m_inactive if name == "Macola" else set(sap_not_compared or ())
         leaf_ids = layer1_leaf_ids(bom.lines)
         in_layer1 = [int(x) for cell in side[col] if cell for x in str(cell).split(", ")]
         if len(in_layer1) != len(set(in_layer1)):
@@ -677,9 +720,11 @@ def check_no_drops(macola, sap, all_lines: pd.DataFrame, side: pd.DataFrame,
                 f"{name}: {len(left_out - skip)} part line(s) missing from Layer 1, e.g. line {min(left_out - skip)}")
 
         msg = f"OK: {bom.raw_row_count} input lines, {len(listed)} in 'All lines', {len(in_layer1)} part lines in Layer 1"
+        if name == "SAP" and skip:
+            msg += f", {len(skip)} lines under other-model phantoms (not compared)"
         if tree is not None:
             on_tree = [int(v) for v in tree[tcol] if v != "" and not pd.isna(v)]
-            want = sorted(set(bom.lines["line_id"].astype(int)) - skip)
+            want = sorted(set(bom.lines["line_id"].astype(int)) - (m_inactive if name == "Macola" else set()))
             if sorted(on_tree) != want:
                 raise NoSilentDropsError(
                     f"{name}: 'Side by side' has {len(on_tree)} lines, expected {len(want)} active lines")
@@ -743,6 +788,13 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     _side_sheet(wb, run)
     _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, status_col="Status")
     _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, status_col="Status")
+    if run.other_model:
+        ws = wb[DISCREPANCIES]
+        note = (f"{run.other_model_line_count} SAP line(s) under {len(run.other_model)} other-model phantom(s) "
+                f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
+                "they belong to another model on the SAP order, so they are not BOM differences. "
+                "They are still listed on 'All lines' and 'Side by side'.")
+        ws.cell(row=ws.max_row + 2, column=1, value=note).font = Font(italic=True, color="7F7F7F")
     _table(wb, GROUP_MAP, run.group_map, list(run.group_map.columns) or GROUP_MAP_COLUMNS,
            status_col="Status" if "Status" in run.group_map.columns else None,
            empty_note=None if run.layer2_built else
@@ -961,6 +1013,17 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=ncol)
         r += 1
 
+    section("Headline")
+    real = int((run.side_by_side["Severity"] == "High").sum()) if not run.side_by_side.empty else 0
+    for label, value, alarm in [
+        ("Real differences (high-severity parts)", real, bool(real)),
+        ("Other-model phantom lines (order issue)", run.other_model_line_count, bool(run.other_model)),
+        ("Other-model phantoms (one High finding each)", len(run.other_model), bool(run.other_model)),
+    ]:
+        put(r, 1, label, bold=True)
+        put(r, 3, value, bold=alarm, fill=RED if alarm else None)
+        r += 1
+
     section("Parts compared (Layer 1: flattened through groups)")
     for col, h in enumerate(["Status", "Severity", "Parts", "Meaning"], start=1):
         _header_cell(ws.cell(row=r, column=col if col < 4 else 4), "595959")
@@ -991,6 +1054,27 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     put(r, 2, ", ".join(f"{k}: {v}" for k, v in sorted(sev.items())) or "none")
     ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=ncol)
     r += 1
+
+    section("Order issues: phantoms of other models on the SAP order")
+    if not run.other_model:
+        put(r, 1, "None found.", italic=True)
+        r += 1
+    else:
+        for col, h in enumerate(["SAP phantom", "Model", "Lines", "Description"], start=1):
+            _header_cell(ws.cell(row=r, column=col, value=h), "595959")
+        ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
+        r += 1
+        for p in run.other_model:
+            ws.cell(row=r, column=1, value=p.number).number_format = "@"
+            ws.cell(row=r, column=1).fill = PatternFill("solid", fgColor=RED)
+            put(r, 2, p.model, fill=RED)
+            put(r, 3, p.line_count, fill=RED)
+            put(r, 4, p.description, fill=RED)
+            ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
+            r += 1
+        put(r, 1, "Each is one High finding on 'Anomalies'. Their lines are not compared and not counted "
+                  "in 'Discrepancies'.", italic=True)
+        r += 1
 
     section("Groups (Layer 2: matched by contents)")
     gm = run.group_map

@@ -30,10 +30,10 @@ goes to management before the validation gate (plan 9.4).
 | **Summary** | Validation status banner, counts by status and severity, other checks, top 20 findings, line checks, colour legend, links to every sheet |
 | **Side by side** | Macola left, SAP right, indented by level, matched parts on the same row, original numbers and quantities from both systems |
 | Parts compared | Layer 1: one row per part, flattened through groups |
-| Discrepancies | Layer 1 rows that are not a plain Match |
+| Discrepancies | Layer 1 rows that are not a plain Match (lines from other models' phantoms on the SAP order are left out and counted at the bottom) |
 | Group map | Layer 2: groups matched by contents (Match, Same contents different number, Combined / Split in SAP, Type differs, Content differs) |
 | Unmatched parts | Parts on one side only, with suggested matches to confirm |
-| Anomalies | Data problems in either BOM, high severity first (e.g. empty phantom on a physical part, unit change across a phantom) |
+| Anomalies | Data problems in either BOM, high severity first (e.g. empty phantom on a physical part, unit change across a phantom, other-model phantom on the SAP order: one High finding per phantom) |
 | Inactive in Macola | Obsolete or out-of-date Macola lines (not compared); an SAP part that is inactive in Macola is marked red |
 | All lines | Every input line from both systems, exactly once |
 | Cross-reference, Overrides, Unit map | **You edit these** (brown headers). Pass the report back as `--previous` next run |
