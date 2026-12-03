@@ -129,7 +129,7 @@ Options: (a) `Documents\BOM Comparison Output`; (b) an `output` folder next to t
 
 **Printed report column J ("second item number") is not Macola data.** It is jacob's boss's own CONCATENATE formula. Ignore it (this replaces the "display truncation" reading in plan 9.6.7).
 
-**Other-model phantoms on the SAP order (order issue).** An SAP phantom whose description names a model (family + size, e.g. `4JTEU-15L`, `4HTEU-20L`), none of which is the model being compared, is an "Other-model phantom (order issue)". A trailing `U` on the family is ignored (`4HTEU-15` = `4HTE-15`); a phantom whose description names no model is never flagged. The phantom and every line under it:
+**Other-model phantoms on the SAP order (order issue).** An SAP phantom whose description names a model (family + size, e.g. `4JTEU-15L`, `4HTEU-20L`), none of which is the model being compared, is an "Other-model phantom (order issue)". ~~A trailing `U` on the family is ignored (`4HTEU-15` = `4HTE-15`)~~ (replaced later the same day: model names match only exactly, see "Model names" below); a phantom whose description names no model is never flagged. The phantom and every line under it:
 - are tagged "Other-model phantom (order issue): <model>" on 'All lines' and shown on 'Side by side' (grey), never paired with Macola lines;
 - are not compared in Layer 1 or Layer 2 and are left out of 'Discrepancies', with a note at the bottom of that sheet counting how many lines were moved and why;
 - appear as ONE High finding per phantom on 'Anomalies' and in the Summary's "Order issues" list (model and line count).
@@ -144,3 +144,14 @@ Readability first. The Windows form follows the RMA Tools style fully; the Excel
 - **Font:** Tahoma; at least 10 pt for data, 11 pt bold for headers on grey `D9D9D9`. Header text wraps instead of shrinking.
 - **Logo:** the same `src/bom_compare/ui/assets/bitzer_logo.png` the form uses (the build already ships it), placed with Pillow. If the file or Pillow is missing the report is written without it (no error).
 - **Validation status:** the Summary shows a red "Not validated: not for management" banner (green "Validated" with the sign-off once plan 9.4 is passed), and every printed page carries "Draft – not validated" or "Validated" in its header.
+
+## jacob, 2026-12-03 (model names)
+
+**Model names match only exactly.** `4HTEU-15` is NOT the same model as `4HTE-15`, and `4HTE-15L` is not `4HTE-15`. Before comparing, only spaces, dashes and the SAP suffix `K` are removed (`4HTE-15K` = `4HTE-15`, `4JTEU-15LK` = `4JTEU-15L`). This replaces the earlier "trailing U is ignored" rule. Any SAP housing phantom naming a different model is an "Other-model phantom (order issue)".
+
+**Model equivalences table.** The Run info sheet ends with an editable "Model equivalences" table ("Model on the SAP order" | "Same model as"), empty by default. A pair typed there is read back when that report is given as the previous report, makes the named model count as this model, and is carried forward into the new report. Run info lists the pairs used.
+
+**Other-model phantoms still get Layer 2 content matching.** They stay out of the part comparison and keep their High order-issue finding, but their contents are compared with this model's groups. When one shares at least half of its parts with a Macola group (the closest one is used; e.g. SAP "Housing 4HTEU-20L" vs Macola 30807235 GRP,HSG,4HTE-15, all but the screw), it gets:
+- an extra Group map row with status "Other-model phantom with contents matching this model's group" and the differences, next to that Macola group's normal row (which is not replaced);
+- its own finding on 'Anomalies' with the same name, severity **Review** (the phantom already carries a High order-issue finding).
+Built in `order_issues.py` (names, equivalences) and `groups.other_model_group_matches`.
