@@ -23,7 +23,7 @@ import pandas as pd
 
 from . import order_issues
 from .macola_loader import load_macola_frame
-from .report import (CROSSREF, OVERRIDES, UNIT_MAP, ComparisonRun, detect_other_model, run_comparison,
+from .report import (CROSSREF, OVERRIDES, RUN_INFO, UNIT_MAP, ComparisonRun, detect_other_model, run_comparison,
                      write_workbook)
 from .sap_loader import load_sap_file
 from .sheets import read_report_sheets
@@ -109,13 +109,18 @@ def run_full(opts: RunOptions) -> RunResult:
         extra_info.append(("Previous report", prev.name))
 
     say("Comparing ...")
-    l2 = _layer2(macola, sap, Path(opts.previous_report) if opts.previous_report else None, unit_map)
+    equivalences = order_issues.equivalences_from_run_info(previous_sheets.get(RUN_INFO))
+    if equivalences:
+        extra_info.append(("Model equivalences used", "; ".join(f"{a} = {b}" for a, b in equivalences)))
+    l2 = _layer2(macola, sap, Path(opts.previous_report) if opts.previous_report else None, unit_map,
+                 equivalences)
     extra_info += l2.notes
     result = run_comparison(
         macola, sap, unit_map, as_of=as_of, part_matches=l2.part_matches, group_map=l2.group_map,
         previous_sheets=previous_sheets, extra_info=extra_info, validated_by=opts.validated_by,
         layer2_built=l2.group_map is not None, extra_anomalies=l2.anomalies, unit_changes=l2.unit_changes,
         crossref=l2.crossref, overrides=l2.overrides, other_model=l2.other_model,
+        model_equivalences=equivalences,
     )
 
     out = output_path(opts.out, model, sap.header)
@@ -143,9 +148,10 @@ def read_table(path: Path) -> pd.DataFrame:
 
 
 def read_previous_sheets(path: Path) -> dict:
-    """The user-edited sheets of an earlier report, as text frames (missing sheets are skipped)."""
+    """The user-edited sheets of an earlier report (and Run info, for its Model equivalences), as text frames.
+    Missing sheets are skipped."""
     try:
-        return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES), as_text=True)
+        return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES, RUN_INFO), as_text=True)
     except Exception as e:  # noqa: BLE001 - shown to the user
         raise PipelineError(f"Can't read the previous report {path.name}: {e}") from e
 
@@ -241,7 +247,7 @@ def _has_rows(obj, attr: str) -> bool:
     return frame is not None and not frame.empty
 
 
-def _layer2(macola, sap, previous_report, unit_map) -> Layer2Out:
+def _layer2(macola, sap, previous_report, unit_map, equivalences=()) -> Layer2Out:
     """Layer 2 when built in (overrides -> part matching -> group map -> anomalies); empty otherwise."""
     ov_mod, matching, groups = _optional("overrides"), _optional("matching"), _optional("groups")
     out = Layer2Out(notes=[])
@@ -255,7 +261,7 @@ def _layer2(macola, sap, previous_report, unit_map) -> Layer2Out:
             sap.lines = ov_mod.apply_phantom_overrides(sap.lines, ov)
         out.overrides = ov.phantom
     # Lines under phantoms of other models on the order (order issue) are not matched either
-    out.other_model = detect_other_model(macola, sap)
+    out.other_model = detect_other_model(macola, sap, equivalences)
     other_ids = order_issues.other_model_line_ids(out.other_model)
     sap_l2 = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     if matching is None or groups is None:
@@ -273,6 +279,15 @@ def _layer2(macola, sap, previous_report, unit_map) -> Layer2Out:
         out.unit_changes = {(lines["source"].iloc[0], int(lid)): detail
                             for lines in (macola.lines, sap_l2) if not lines.empty
                             for lid, detail in groups.unit_change_lines(lines, unit_map).items()}
+    if out.other_model and hasattr(groups, "other_model_group_matches"):
+        # jacob 2026-12-03: other-model phantoms stay out of the comparison, but their contents are
+        # still matched against this model's groups (a wrongly named housing phantom shows up here).
+        rows, found = groups.other_model_group_matches(macola.lines, sap.lines, out.other_model,
+                                                       out.part_matches, unit_map)
+        if rows:
+            out.group_map = pd.concat([pd.DataFrame(rows, columns=out.group_map.columns), out.group_map],
+                                      ignore_index=True)
+            out.anomalies = list(out.anomalies or []) + found
     if ov_mod is not None and hasattr(ov_mod, "crossref_for_report"):
         out.crossref = ov_mod.crossref_for_report(ov, out.part_matches)
     out.notes.append(("Layer 2", "Group matching and part matching ran."))

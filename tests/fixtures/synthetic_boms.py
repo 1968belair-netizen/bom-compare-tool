@@ -9,6 +9,7 @@ with item numbers stored WITH dashes as Macola does.
 Edge cases covered (plan sections 2, 4, 9):
 - phantom with no components (SAP 70800200)
 - extra unrelated phantoms (SAP housings 70800300, 70800310)
+- other-model housing whose contents match this model's housing group (SAP 70800500, TSTU-100)
 - qty 0 line (Macola 70000160)
 - 'REPLACED BY' description (Macola 70000161)
 - duplicate line in one group (Macola 70000122 twice under 70000120)
@@ -90,6 +91,14 @@ _SAP_ROWS = [
     ("000000000070000401", "Nameplate", "1", "PC", "", " 1", " 6", "0010"),
     ("000000000070800410", "Rivet set", "1", "PC", "X", " 2", " 6", "0020"),
     ("000000000070000411", "Rivet", "4", "PC", "", " 2", " 6", "0010"),
+    # Housing for the 'U' variant (a different model, jacob 2026-12-03) holding this model's
+    # housing group except the screw: other-model phantom whose contents match Macola 70000100.
+    ("000000000070800500", "Housing TSTU-100", "1", "PC", "X", " 1", " 7", "0140"),
+    ("000000000070000101", "Housing casting TST-100", "1", "PC", "", " 1", " 7", "0010"),
+    ("000000000070000103", "Piston", "4", "PC", "", " 1", " 7", "0020"),
+    ("000000000070000104", "Rod, connecting", "4", "PC", "", " 1", " 7", "0030"),
+    ("000000000070000105", "Washer, thrust", "4", "PC", "", " 1", " 7", "0040"),
+    ("000000000070000108", "Screw M8x20", "8", "PC", "", " 1", " 7", "0050"),
 ]
 
 

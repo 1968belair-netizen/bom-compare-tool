@@ -166,3 +166,45 @@ def test_order_qty_given_overrides_rawheader(files, tmp_path):
 def test_order_qty_default_one_without_rawheader(files, tmp_path):
     res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
     assert dict(res.run.run_info)["SAP order quantity used"].startswith("1")
+
+
+def test_other_model_phantom_contents_matched_to_this_models_group(files, tmp_path):
+    """jacob 2026-12-03: SAP 'Housing TSTU-100' (another model) holds Macola 70000100 except the screw."""
+    from bom_compare.order_issues import OTHER_MODEL, OTHER_MODEL_MATCH
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "r.xlsx"))
+    gm = res.run.group_map
+    hit = gm[gm["Status"] == OTHER_MODEL_MATCH]
+    assert list(hit["Macola number"]) == ["70000100"] and list(hit["SAP number"]) == ["000000000070800500"]
+    assert hit.iloc[0]["Severity"] == "Review" and "TSTU-100" in hit.iloc[0]["Detail"]
+    assert "70000106" in hit.iloc[0]["Detail"] and "70000108" in hit.iloc[0]["Detail"]  # only the screw differs
+    an = res.run.anomalies
+    assert list(an.loc[an["Type"] == OTHER_MODEL_MATCH, "Part"]) == ["70800500"]
+    assert "70800500" in set(an.loc[an["Type"] == OTHER_MODEL, "Part"])  # still an order issue
+    # the normal Group map row for Macola 70000100 is still there (the extra row adds, never replaces)
+    own = gm[(gm["Macola number"] == "70000100") & (gm["Status"] != OTHER_MODEL_MATCH)]
+    assert len(own) == 1 and own.iloc[0]["SAP number"] != "000000000070800500"
+    gmap = read_report_sheet(res.path, "Group map", as_text=True)
+    assert OTHER_MODEL_MATCH in set(gmap["Status"])
+
+
+def test_model_equivalences_table_round_trip(files, tmp_path):
+    from openpyxl import load_workbook as lw
+    from bom_compare.order_issues import EQUIV_HEADER, MODEL_EQUIVALENCES
+    first = run(RunOptions(sap_file=files[0], macola_file=files[1], out=tmp_path / "1.xlsx"))
+    wb = lw(first)
+    ws = wb["Run info"]
+    col_a = [c.value for c in ws["A"]]
+    r = col_a.index(MODEL_EQUIVALENCES) + 1
+    assert (ws.cell(r + 1, 1).value, ws.cell(r + 1, 2).value) == EQUIV_HEADER
+    assert ws.cell(r + 2, 1).value is None  # empty by default
+    ws.cell(r + 2, 1, "TSTU-100")
+    ws.cell(r + 2, 2, "TST-100")
+    wb.save(first)
+    res = run_full(RunOptions(sap_file=files[0], macola_file=files[1], previous_report=first,
+                              out=tmp_path / "2.xlsx"))
+    assert "70800500" not in {p.part for p in res.run.other_model}
+    assert res.run.model_equivalences == [("TSTU-100", "TST-100")]
+    assert dict(res.run.run_info)["Model equivalences used"] == "TSTU-100 = TST-100"
+    ws2 = lw(res.path)["Run info"]
+    col_a = [c.value for c in ws2["A"]]
+    assert ws2.cell(col_a.index(MODEL_EQUIVALENCES) + 3, 1).value == "TSTU-100"  # carried forward

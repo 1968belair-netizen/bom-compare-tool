@@ -210,6 +210,7 @@ class ComparisonRun:
     validated: bool = False
     layer2_built: bool = False
     other_model: list = field(default_factory=list)  # order_issues.OtherModelPhantom
+    model_equivalences: list = field(default_factory=list)  # (model on the SAP order, same model as)
 
     @property
     def other_model_line_count(self) -> int:
@@ -325,6 +326,8 @@ def _group_pairs(group_map: pd.DataFrame | None) -> dict:
     if group_map is None or group_map.empty:
         return out
     for _, r in group_map.iterrows():
+        if r.get("Status") == order_issues.OTHER_MODEL_MATCH:
+            continue  # the SAP side is an other-model phantom: not this BOM's group
         m, s = str(r.get("Macola number", "") or ""), str(r.get("SAP number", "") or "")
         if not m or not s or ";" in m or ";" in s:
             continue
@@ -567,7 +570,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    validated_by: str = "", layer2_built: bool | None = None,
                    extra_anomalies: list | None = None, unit_changes: dict | None = None,
                    crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None,
-                   other_model: list | None = None) -> ComparisonRun:
+                   other_model: list | None = None, model_equivalences: list | None = None) -> ComparisonRun:
     """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing.
 
     other_model: SAP phantoms of other models on the order (order_issues); found here when not given.
@@ -575,8 +578,10 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     """
     unit_map = unit_map or UnitMap()
     previous_sheets = previous_sheets or {}
+    if model_equivalences is None:
+        model_equivalences = order_issues.equivalences_from_run_info(previous_sheets.get(RUN_INFO))
     if other_model is None:
-        other_model = detect_other_model(macola, sap)
+        other_model = detect_other_model(macola, sap, model_equivalences)
     other_ids = order_issues.other_model_line_ids(other_model)
     sap_compared = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map).table, unit_changes)
@@ -646,16 +651,18 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         overrides=(overrides if overrides is not None
                    else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
         validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
+        model_equivalences=list(model_equivalences),
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     return run
 
 
-def detect_other_model(macola, sap) -> list:
-    """Other-model phantoms on the SAP order, judged against the Macola model and the SAP header text."""
+def detect_other_model(macola, sap, equivalences=()) -> list:
+    """Other-model phantoms on the SAP order, judged against the Macola model, the SAP header text
+    and the user's model equivalences (exact model names only, jacob 2026-12-03)."""
     hdr = sap.header
     own = order_issues.own_models(getattr(macola, "model", ""), hdr.get("material_description", ""),
-                                  hdr.get("file_model", ""))
+                                  hdr.get("file_model", ""), equivalences=equivalences)
     return order_issues.find_other_model_phantoms(sap.lines, own)
 
 
@@ -826,6 +833,7 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     _table(wb, OVERRIDES, run.overrides, list(run.overrides.columns), guide[OVERRIDES])
     _table(wb, UNIT_MAP, run.unit_map.to_frame(), UNIT_MAP_COLUMNS, guide[UNIT_MAP])
     _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"], guide[RUN_INFO])
+    _model_equivalences(wb[RUN_INFO], run.model_equivalences)
 
     logo = _logo_bytes()
     for ws in wb.worksheets:
@@ -911,6 +919,22 @@ def _print_setup(ws, head: str, banner: str, portrait: bool = False) -> None:
     ws.oddHeader.right.text = banner
     ws.oddFooter.left.text = "BOM Comparison Tool"
     ws.oddFooter.right.text = "Page &P of &N"
+
+
+def _model_equivalences(ws, pairs: list) -> None:
+    """Editable 'Model equivalences' table under the run info (empty unless the user filled it in)."""
+    r = ws.max_row + 2
+    c = ws.cell(r, 1, order_issues.MODEL_EQUIVALENCES)
+    c.font = Font(name=FONT, size=11, bold=True)
+    ws.cell(r, 2, "Normally empty. Model names match only exactly (spaces, dashes and the SAP suffix K "
+                  "removed). To treat another model name as this model, type it in the left column and "
+                  "this model in the right column; the next run that reads this report as the previous "
+                  "report uses it.").alignment = Alignment(wrap_text=True, vertical="top")
+    for i, text in enumerate(order_issues.EQUIV_HEADER, start=1):
+        _header_cell(ws.cell(r + 1, i, text))
+    for k, (a, b) in enumerate(pairs, start=r + 2):
+        ws.cell(k, 1, a).border = BOX
+        ws.cell(k, 2, b).border = BOX
 
 
 def _width(name: str, label: str) -> float:
