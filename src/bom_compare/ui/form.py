@@ -197,6 +197,7 @@ class BomCompareForm(ttk.Frame):
         self._job = "compare"
         self._set_details("")
         self._busy(True, "Comparing... this can take a minute.")
+        controller.attach_progress(opts, self.worker.progress)
         self.worker.start(backend.run, opts)
         self.after(POLL_MS, self._poll)
 
@@ -211,6 +212,10 @@ class BomCompareForm(ttk.Frame):
         try:
             msg = self.worker.messages.get_nowait()
         except queue.Empty:
+            self.after(POLL_MS, self._poll)
+            return
+        if msg.kind == "progress":
+            self.status.set(msg.payload)
             self.after(POLL_MS, self._poll)
             return
         job, self._job = self._job, None

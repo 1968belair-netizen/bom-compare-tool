@@ -102,7 +102,8 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
 
 def friendly_error(exc: BaseException) -> str:
     """One plain line for the form; the full traceback goes to the details box."""
-    if isinstance(exc, (InputError, backend.NotAvailableError)):
+    if isinstance(exc, (InputError, backend.NotAvailableError)) or type(exc).__name__ in (
+            "PipelineError", "MacolaConfigError"):
         return str(exc)
     if isinstance(exc, PermissionError):
         return f"Windows refused access to a file. Is it open in Excel? ({exc})"
@@ -114,7 +115,7 @@ def friendly_error(exc: BaseException) -> str:
 
 @dataclass
 class Message:
-    kind: str          # "done" | "error"
+    kind: str          # "done" | "error" | "progress"
     payload: object    # result, or (short text, traceback text)
 
 
@@ -142,9 +143,19 @@ class Worker:
         self._thread = threading.Thread(target=target, daemon=True)
         self._thread.start()
 
+    def progress(self, text: str) -> None:
+        """Safe to call from the worker thread: the form shows it on its next poll."""
+        self.messages.put(Message("progress", str(text)))
+
     def join(self, timeout: float | None = None) -> None:
         if self._thread:
             self._thread.join(timeout)
+
+
+def attach_progress(opts, callback) -> None:
+    """Give the pipeline a progress callback when it supports one (Package C's RunOptions.progress)."""
+    if "progress" in getattr(type(opts), "__dataclass_fields__", {}):
+        opts.progress = callback
 
 
 def open_folder(path: Path) -> None:

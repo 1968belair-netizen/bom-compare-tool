@@ -141,6 +141,8 @@ def test_worker_runs_pipeline_off_thread(files, tmp_path):
     w.start(backend.run, opts)
     w.join(timeout=120)
     msg = w.messages.get_nowait()
+    while msg.kind == "progress":
+        msg = w.messages.get_nowait()
     assert msg.kind == "done", msg.payload
     assert Path(msg.payload).is_file()
 
@@ -285,3 +287,35 @@ def test_live_model_goes_through_macola_sql(files, tmp_path, monkeypatch):
     out = backend.run(opts)
     assert Path(out).is_file()
     assert seen == {"model": syn.MACOLA_MODEL, "as_of": dt.date(2026, 11, 30)}
+
+
+def test_progress_messages_reach_the_queue():
+    w = controller.Worker()
+
+    def job():
+        w.progress("Loading SAP")
+        return "ok"
+
+    w.start(job)
+    w.join(timeout=10)
+    kinds = [w.messages.get_nowait() for _ in range(2)]
+    assert [(m.kind, m.payload) for m in kinds] == [("progress", "Loading SAP"), ("done", "ok")]
+
+
+def test_attach_progress_only_when_supported():
+    from dataclasses import dataclass
+
+    @dataclass
+    class Plain:
+        x: int = 0
+
+    p = Plain()
+    controller.attach_progress(p, print)
+    assert not hasattr(p, "progress")
+
+
+def test_pipeline_errors_shown_plainly():
+    class PipelineError(RuntimeError):
+        pass
+
+    assert controller.friendly_error(PipelineError("Close the report in Excel.")) == "Close the report in Excel."

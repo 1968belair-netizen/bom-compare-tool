@@ -56,9 +56,13 @@ def run_self_test(out_folder: Path | None = None) -> tuple[bool, list[str]]:
         )
         opts = controller.build_options(values)
         worker = controller.Worker()  # same thread path as the form
+        controller.attach_progress(opts, worker.progress)
         worker.start(backend.run, opts)
         worker.join(timeout=600)
         msg = worker.messages.get_nowait()
+        while msg.kind == "progress":
+            log.append(f"  {msg.payload}")
+            msg = worker.messages.get_nowait()
         if msg.kind != "done":
             short, tb = msg.payload
             log += [f"FAILED: {short}", tb]
