@@ -19,8 +19,14 @@ Branch `claude/project-thread-8w1t9q`. Synthetic data only.
   exit code 2 when a line is dropped.
 - README, `docs/samples/sample_report_synthetic.xlsx`, questions C1–C5.
 
-## Next (after A and B merge)
-- Rebase on main; drop the line-table fallbacks that A makes unnecessary (`part_original`, dates, `inactive_reason`).
-- Wire B for real: check `match_parts` / `match_groups` / `read_previous` signatures, use the Group map to put
-  matched groups on the same row of 'Side by side', show B's high-severity "empty phantom on a physical part".
-- Regenerate the sample report, re-run tests, then merge.
+## Wired after A, B and the SAP loader fix merged (all on main)
+- Pipeline: `overrides.read_previous` + `apply_phantom_overrides` -> `matching.run_layer2` -> Group map, Unmatched
+  parts with suggestions, `crossref_for_report` (new proposals added unconfirmed), Overrides sheet,
+  `groups.group_anomalies` (Severity column, High first), `groups.unit_change_lines` -> "Unit mismatch – review".
+- Side by side pairs groups that the Group map matched one-to-one and shows the group status on that row.
+- 202 tests pass locally; sample report regenerated.
+
+## Next
+- Real-data check on the laptop (9.4): open a real report, check readability and print preview.
+- Known gap reported to Layer 2: `Overrides.confirmed_crossref()` fails on an empty Cross-reference sheet; the
+  pipeline only passes the cross-reference when it has rows.
