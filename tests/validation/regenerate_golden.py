@@ -28,7 +28,7 @@ def build_snapshot(out_dir: Path) -> dict:
     from bom_compare.validation import workbook_snapshot
 
     sap_path = out_dir / syn.SAP_FILE_NAME
-    syn.sap_rawdata().to_excel(sap_path, sheet_name="RawData", index=False)
+    syn.write_sap_file(sap_path)
     macola_path = out_dir / f"macola_{syn.MACOLA_MODEL}.csv"
     syn.macola_query_result().to_csv(macola_path, index=False)
     path = run(RunOptions(sap_file=sap_path, macola_file=macola_path, model=syn.MACOLA_MODEL,

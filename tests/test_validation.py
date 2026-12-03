@@ -330,7 +330,7 @@ def test_workbook_check_catches_an_inactive_line_compared(tmp_path, macola, sap,
 @pytest.fixture
 def files(tmp_path, macola):
     sap_path = tmp_path / syn.SAP_FILE_NAME
-    syn.sap_rawdata().to_excel(sap_path, sheet_name="RawData", index=False)
+    syn.write_sap_file(sap_path)
     macola_path = tmp_path / "macola.csv"
     syn.macola_query_result().to_csv(macola_path, index=False)
     printed_path = tmp_path / "printed.xlsx"
