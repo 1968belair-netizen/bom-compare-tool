@@ -1,0 +1,39 @@
+# RawData column headers from a real SAP production-order component export
+# (sheet RawData, 37 columns, in order). Headers only, no data. Verified 2026-12-03.
+BOM Item
+Material
+Material Description
+Requirement Quantity
+Base Unit of Measure
+Item Category
+Activity
+Plant
+Storage Location
+Bulk material
+Backflush
+Phantom item
+Sequence
+Batch
+Change indicator
+Change process type
+Change Number
+Alternative Item
+Special stock indic.
+Direct procurement
+Item Deleted
+Co-product
+Discontinuation Type
+Batch key
+Indicator: Additional component text
+Confirmed Quantity
+Quantity withdrawn
+Requirements date
+Time qty required
+Item number of reservation
+Purch. Order Exists
+Purchase Requisition
+Item of requisition
+Order level
+Order path
+Reservation/Purc.req
+Sort String

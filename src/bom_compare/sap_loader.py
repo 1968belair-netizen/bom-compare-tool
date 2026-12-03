@@ -4,12 +4,19 @@ Phase 3 of the plan. Reads the RawData sheet, normalizes part numbers
 (text, SAP leading zeros stripped), builds the phantom tree from
 Order level / Order path and marks phantoms (Phantom item = X).
 
-ASSUMPTION (verify on the laptop against the real export): a row with
-Order level L >= 1 and Order path P belongs to the nearest preceding phantom
-row at level L-1 (blank level = 0) whose Order path is also P. If that does
-not resolve, the loader tries P = the phantom's BOM Item, then P = the
-phantom's material number. A row that still does not resolve stays in the
-output at level 1 and is listed as an anomaly (never dropped).
+PHANTOM LINKING (checked 2026-12-03 against a real export, 238 rows):
+in the real RawData the phantom row itself carries Order level 1 and an
+Order path number P, and its components carry the SAME Order level 1 and
+Order path P, directly below it. Direct (non-phantom) order components have a
+blank Order level and Order path. So a non-phantom row with level L and path P
+belongs to the nearest preceding phantom with the same level L and path P.
+A phantom row at level 1 with no such parent is a direct order component.
+
+Fallbacks, kept for layouts not yet seen (the real export had no nested
+phantoms): the nearest phantom one level up (L-1, blank = 0) with path P, then
+P = the phantom's BOM Item, then P = the phantom's material number. A row that
+still does not resolve stays in the output at level 1 and is listed as an
+anomaly (never dropped).
 
 Quantities: in a production order, Requirement Quantity of a phantom's
 component is already the total for the order. qty_extended is therefore
@@ -127,6 +134,8 @@ def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: s
         if r["order_level"] == 0:
             continue
         parent = _find_parent(records, r)
+        if parent is None and r["is_phantom"] and r["order_level"] <= 1:
+            continue  # a phantom directly under the order (real layout)
         if parent is None:
             result.anomalies.append(
                 {
@@ -167,11 +176,16 @@ def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: s
 
 
 def _find_parent(records: list, row: dict):
-    """Nearest preceding phantom one level up whose path/BOM item/material = Order path."""
-    want_level = row["order_level"] - 1
+    """Phantom that owns this row (see the module docstring for the rule)."""
     path = row["order_path"]
-    norm_path = normalize_part(path, strip_leading_zeros=True)
     preceding = [r for r in records if r["line_id"] < row["line_id"]]
+    if not row["is_phantom"]:
+        # real layout: phantom and its components share Order level and Order path
+        for p in reversed(preceding):
+            if p["is_phantom"] and p["order_level"] == row["order_level"] and p["order_path"] == path:
+                return p
+    want_level = row["order_level"] - 1
+    norm_path = normalize_part(path, strip_leading_zeros=True)
     following = [r for r in records if r["line_id"] > row["line_id"]]
     candidates_in_order = list(reversed(preceding)) + following
     for test in (
@@ -185,6 +199,49 @@ def _find_parent(records: list, row: dict):
     return None
 
 
-def load_sap_file(path, order_qty: float = 1.0) -> SapBom:
+RAWHEADER_SHEET = "RawHeader"
+
+
+def read_rawheader(path) -> dict:
+    """Order header from the RawHeader sheet (label in column B, value in C).
+
+    Real layout: 'Order:', 'Order Type:', 'Plant:', 'Material:' (number and
+    description in one cell), 'Quantity:' (e.g. '1 PC'), 'Basic Finish Date:'.
+    Returns {} when the sheet is missing.
+    """
+    try:
+        raw = pd.read_excel(path, sheet_name=RAWHEADER_SHEET, header=None, dtype=str)
+    except ValueError:
+        return {}
+    info = {}
+    for _, row in raw.iterrows():
+        cells = [to_text(v) for v in row.tolist()]
+        for i, cell in enumerate(cells[:-1]):
+            if cell.endswith(":"):
+                info[cell[:-1].strip().lower()] = cells[i + 1]
+                break
+    header = {}
+    for key in ("order", "order type", "plant", "basic finish date"):
+        if info.get(key):
+            header[key.replace(" ", "_")] = info[key]
+    if info.get("material"):
+        number, _, desc = info["material"].partition(" ")
+        header["material_raw"] = number
+        header["material"] = normalize_part(number, strip_leading_zeros=True)
+        header["material_description"] = desc.strip()
+    if info.get("quantity"):
+        qty_text, _, unit = info["quantity"].strip().partition(" ")
+        header["order_qty_header"] = to_number(qty_text)
+        header["order_unit"] = unit.strip()
+    return header
+
+
+def load_sap_file(path, order_qty: float | None = None) -> SapBom:
+    """Load RawData; order quantity comes from RawHeader unless given."""
     frame = read_rawdata(path)
-    return load_sap_rawdata(frame, order_qty=order_qty, source_name=Path(path).name)
+    header = read_rawheader(path)
+    if order_qty is None:
+        order_qty = header.get("order_qty_header") or 1.0
+    bom = load_sap_rawdata(frame, order_qty=order_qty, source_name=Path(path).name)
+    bom.header.update(header)
+    return bom
