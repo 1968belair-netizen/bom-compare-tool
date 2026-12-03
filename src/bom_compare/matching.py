@@ -30,7 +30,7 @@ from difflib import SequenceMatcher
 
 import pandas as pd
 
-from .groups import GroupResult, canonical_unit, match_groups_detailed
+from .groups import GroupResult, _shown, canonical_unit, match_groups_detailed
 from .normalize import normalize_part
 from .units import UnitMap
 
@@ -216,7 +216,7 @@ def _part_info(lines: pd.DataFrame, unit_map: UnitMap) -> dict:
     """key -> raw number, description, total extended qty per canonical unit."""
     out: dict = {}
     for r in lines.itertuples(index=False):
-        d = out.setdefault(r.part, {"raw": str(r.part_raw or r.part), "desc": "", "qty": Counter()})
+        d = out.setdefault(r.part, {"raw": str(_shown(r)), "desc": "", "qty": Counter()})
         if not d["desc"] and r.description:
             d["desc"] = str(r.description)
         if not bool(getattr(r, "is_inactive", False)):

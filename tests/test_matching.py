@@ -147,3 +147,14 @@ def test_overrides_object_uses_confirmed_rows_only():
     ov.crossref.loc[0, "Confirmed"] = "Y"
     t = run_layer2(l2.macola_lines(), l2.sap_lines(), crossref=ov).parts
     assert _row(t, m="70000803")["Status"] == M.MATCHED
+
+
+def test_runs_on_loader_output(macola, sap):
+    """Smoke test on the scaffold's synthetic loader output (both loaders)."""
+    from bom_compare.groups import group_anomalies
+    m = macola.lines if hasattr(macola, "lines") else macola
+    s = sap.lines if hasattr(sap, "lines") else sap
+    res = run_layer2(m, s)
+    assert not res.groups.empty and not res.parts.empty
+    assert set(m["part"]) <= set(res.parts["Macola part"])
+    group_anomalies(m, s)

@@ -86,7 +86,7 @@ _JOIN = "; "
 class Group:
     side: str
     key: str  # matching key (line table 'part')
-    number: str  # number as given (part_raw)
+    number: str  # number as the system shows it (part_original, plan 9.6.1)
     description: str
     type: str
     contents: Counter  # (sap-space part key, canonical unit) -> qty per one group
@@ -160,8 +160,8 @@ def unit_change_lines(lines: pd.DataFrame, unit_map: UnitMap | None = None) -> d
         if pu == cu or pu in COUNT_UNITS:
             continue
         out[int(r.line_id)] = (
-            f"Phantom {p.part_raw or p.part} is {p.qty_per_parent:g} {p.unit or '(blank)'}; component "
-            f"{r.part_raw or r.part} is {r.qty_per_parent:g} {r.unit or '(blank)'}. Not converted; "
+            f"Phantom {_shown(p)} is {p.qty_per_parent:g} {p.unit or '(blank)'}; component "
+            f"{_shown(r)} is {r.qty_per_parent:g} {r.unit or '(blank)'}. Not converted; "
             f"flattened quantity is '{UNIT_MISMATCH_REVIEW}'."
         )
     return out
@@ -180,7 +180,7 @@ def physical_parts_by_description(lines: pd.DataFrame) -> dict:
     for r in lines[~lines["is_phantom"]].itertuples(index=False):
         k = _desc_key(r.description)
         if k:
-            out.setdefault(k, set()).add(str(r.part_raw or r.part))
+            out.setdefault(k, set()).add(str(_shown(r)))
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -402,7 +402,7 @@ def build_groups(lines: pd.DataFrame, unit_map: UnitMap, to_sap: dict | None) ->
         gtype = _type(r)
         g = groups.get(r.part)
         if g is None:
-            groups[r.part] = Group(side, r.part, str(r.part_raw or r.part), str(r.description or ""),
+            groups[r.part] = Group(side, r.part, str(_shown(r)), str(r.description or ""),
                                    gtype, contents, 1, skipped)
             if gtype == TYPE_EMPTY_PHANTOM:
                 kind, wrapped = empty_phantom_kind(r.description, r.part, index)
@@ -465,7 +465,7 @@ def _kind(gtype: str) -> str:
 def _singles(lines: pd.DataFrame) -> dict:
     """key -> number as given, for lines that are neither groups nor phantoms."""
     s = lines[~lines["has_children"] & ~lines["is_phantom"]]
-    return {p: str(raw or p) for p, raw in zip(s["part"], s["part_raw"])}
+    return {r.part: _shown(r) for r in s.itertuples(index=False)}
 
 
 # --- comparing contents ----------------------------------------------------
@@ -549,3 +549,12 @@ def _row(mg: list, sg: list, status: str, detail: str) -> dict:
         "SAP type": _JOIN.join(dict.fromkeys(g.type for g in sg)),
         "Detail": detail.strip(),
     }
+
+
+def _shown(r) -> str:
+    """Number to display (plan 9.6.1): part_original, else part_raw, else the key."""
+    for name in ("part_original", "part_raw", "part"):
+        v = getattr(r, name, None)
+        if v is not None and not (isinstance(v, float) and pd.isna(v)) and str(v).strip():
+            return str(v).strip()
+    return ""
