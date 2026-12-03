@@ -49,7 +49,7 @@ MACOLA_COLUMNS = {
     "desc_2": "desc_2",
     "qty_per_parent": "qty_per_parent",  # bmprdstr_sql.qty_per_par
     "qty_extended": "qty_extended",  # cross-check only; the loader computes its own
-    "line_uom": "line_uom",  # bmprdstr_sql.mfg_uom (unit on the BOM line)
+    "line_uom": "line_uom",  # bmprdstr_sql.mfg_uom: the unit the printed report shows (laptop, 137/137)
     "item_uom": "item_uom",  # imitmidx_sql.uom (fallback when the line unit is blank)
     "activity_fg": "activity_fg",  # A active / O obsolete
     "effectivity_dt": "effectivity_dt",
@@ -167,6 +167,7 @@ def load_macola_frame(
             "qty_per_parent": to_number(row[cols["qty_per_parent"]]),
             "qty_extended_in": to_number(row[cols["qty_extended"]]) if "qty_extended" in cols else None,
             "unit": line_unit or item_unit,
+            "item_unit": item_unit,
             "unit_differs": bool(line_unit and item_unit and line_unit != item_unit),
             "sort_key_in": get(row, "sort_key"),
             "path_in": get(row, "path"),
@@ -328,7 +329,7 @@ def _cross_checks(records, lines, warnings, as_of, query_as_of) -> None:
     n = sum(r["unit_differs"] for r in records)
     if n:
         warnings.append(f"{n} Macola line(s): BOM line unit differs from the item master unit; "
-                        "the line unit is used.")
+                        "the line unit is compared (see Anomalies).")
     n = sum(r["missing_item_master"] for r in records)
     if n:
         warnings.append(f"{n} Macola line(s) have no item master record.")
