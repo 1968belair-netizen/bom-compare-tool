@@ -789,7 +789,7 @@ TEXT_COLUMNS = {"Part", "Number as given", "Part (matching key)", "Macola number
                 "Macola part", "SAP part", "Macola group", "SAP group", "Suggested match", "From unit",
                 "To unit"}
 QTY_COLUMNS_HINT = ("qty", "Qty", "Difference", "Factor")
-LOGO_FILE = Path(__file__).resolve().parent / "assets" / "bitzer_logo.png"
+LOGO_FILE = Path(__file__).resolve().parent / "ui" / "assets" / "bitzer_logo.png"  # same file the form uses; the build ships it
 LOGO_HEIGHT_PX = 38
 
 
