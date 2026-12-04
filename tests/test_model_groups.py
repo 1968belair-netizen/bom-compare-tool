@@ -30,13 +30,13 @@ def _row(run, part):
 
 def test_groups_found_without_procurement_50(tmp_path):
     res = _run(tmp_path)
-    found = {p.number: p for p in res.run.other_model}
-    assert set(found) == {"300009966", "300009967", "300009968"}
+    found = {p.number: p for p in res.run.other_model if p.change == rg.CHANGE}
+    assert set(found) == {"300009966", "300009967", "300009968", "300009837", "300084250"}
     assert found["300009966"].kind == order_issues.KIND_GROUP
     assert found["300009968"].kind == order_issues.KIND_GROUP
     assert found["300009967"].kind == order_issues.KIND_VARIANT
     # the group, its R1 subgroup and 4 parts: line counts kept
-    assert all(p.line_count == 6 for p in found.values())
+    assert all(found[n].line_count == 6 for n in ("300009966", "300009967", "300009968"))
     # this model's ordinary housing phantom is compared, not flagged
     assert "80001000" not in {p.part for p in res.run.other_model}
 
@@ -46,10 +46,12 @@ def test_findings_one_high_per_group_with_change(tmp_path):
     other = an[an["Type"] == order_issues.OTHER_MODEL_GROUP]
     assert len(other) == 2 and set(other["Severity"]) == {"High"}
     variant = an[an["Type"].str.startswith(order_issues.VARIANT_GROUP)]
-    assert list(variant["Type"]) == ["Variant group without selection rule: Reman Housing 7QE-12"]
+    assert list(variant["Type"]) == ["Variant group without selection rule: Reman Housing 7QE-12",
+                                     "Variant group without selection rule: Reman cylinder head 7QE-12",
+                                     "Variant group without selection rule: Reman valve"]
     assert (variant["Severity"] == "High").all()
     ours = an[(an["Type"] == order_issues.OTHER_MODEL_GROUP) | an["Type"].str.startswith(order_issues.VARIANT_GROUP)]
-    assert len(ours) == 3
+    assert len(ours) == 5
     for detail in ours["Detail"]:
         assert f"change {rg.CHANGE} valid from {rg.CHANGE_TEXT}" in detail
 
@@ -60,8 +62,8 @@ def test_contents_out_of_discrepancies(tmp_path):
     # valve plates and reman screws only exist inside the groups: not 'Missing in Macola'
     assert rg.VALVE_PLATE not in set(run.side_by_side["Part"])
     assert rg.REMAN_SCREW not in set(run.side_by_side["Part"])
-    # only the real difference is left
-    assert disc_parts == {"80003000"}
+    # only the real difference and the label pair (suggested on Cross-reference) are left
+    assert disc_parts == {"80003000", rg.LABEL_M, rg.LABEL_S}
     assert _row(run, "80003000")["Status"] == "Qty differs"
     assert _row(run, rg.SCREW)["Status"] == "Match"
 
@@ -79,19 +81,20 @@ def test_explained_quantity_differences(tmp_path):
     # grouped under the finding, not listed one by one on the findings sheet
     qty_issues = run.sap_findings[run.sap_findings["Theme"] == "Quantity differences"]
     assert list(qty_issues["Issue key"]) == ["QTY:80003000"]
+    assert run.sap_findings["Theme"].tolist().count("Variant group without selection rule") == 3
     themes = list(run.sap_findings["Theme"])
     assert themes.count("Other-model group on the SAP BOM") == 2
-    assert themes.count("Variant group without selection rule") == 1
+
 
 
 def test_summary_lines(tmp_path):
     res = _run(tmp_path)
     info = dict(res.run.run_info)
-    assert info[f"Groups added by change {rg.CHANGE} on {rg.CHANGE_TEXT}"] == 3
+    assert info[f"Groups added by change {rg.CHANGE} on {rg.CHANGE_TEXT}"] == 5
     assert info["Quantity differences explained by groups without rules"] == 2
     wb = load_workbook(res.path, read_only=True)
     cells = [str(v) for row in wb["Summary"].iter_rows(values_only=True) for v in row if v is not None]
-    assert f"Groups added by change {rg.CHANGE} on {rg.CHANGE_TEXT}: 3" in cells
+    assert f"Groups added by change {rg.CHANGE} on {rg.CHANGE_TEXT}: 5" in cells
     assert "Other-model group on the SAP BOM (no special procurement 50)" in cells
     assert "Variant group without selection rule (shown separately)" in cells
     assert "Quantity differences explained by groups without rules" in cells
@@ -133,3 +136,75 @@ def test_leaf_part_naming_a_model_is_not_a_group():
     rows = c.rows(rg.MATERIAL, rg.MATERIAL_DESC, [c.item(1, "0010", "80009000", "Gasket 7QE-14")])
     bom = load_cs12_rows(*c.split(rows))
     assert order_issues.find_other_model_phantoms(bom.lines, order_issues.own_models(rg.MODEL)) == []
+
+
+# ------------------------------------------------------------------ v0.9.6 accuracy fixes (jacob 2026-12-04)
+
+def test_cs12_quantity_multiplied_down_the_path(tmp_path):
+    res = _run(tmp_path)
+    r = _row(res.run, rg.CONROD)  # 2 rod assemblies x 1 conrod = 2 per compressor
+    assert r["Status"] == "Match" and float(r["SAP qty"]) == 2
+    assert dict(res.run.run_info)["SAP quantity basis"].startswith("CS12: Component quantity is per parent")
+
+
+def test_cs12_loader_extended_qty_is_product_of_path():
+    rows = c.rows("900000999", "SYN", [
+        c.item(1, "0010", "81000000", "Assy", qty=2),
+        c.item(2, "0010", "81000100", "Sub", qty=3),
+        c.item(3, "0010", "81000110", "Part", qty=4),
+    ], base=2)
+    bom = load_cs12_rows(*c.split(rows))
+    ext = dict(zip(bom.lines["part"], bom.lines["qty_extended"]))
+    assert ext == {"81000000": 1.0, "81000100": 3.0, "81000110": 12.0}
+
+
+def test_model_ranges_and_model_pattern(tmp_path):
+    run = _run(tmp_path).run
+    flagged = {p.part for p in run.other_model}
+    # range that includes 7QE-12, and a terminal type that is not a model: compared normally
+    assert "80005000" not in flagged and "80006000" not in flagged
+    assert _row(run, rg.COVER)["Status"] == "Match"
+    assert _row(run, rg.TERMINAL_SCREW)["Status"] == "Match"
+    # range outside 7QE-12: other model
+    assert "80008000" in flagged
+    # order can't be determined: Review finding, compared normally
+    an = run.anomalies
+    check = an[an["Type"] == order_issues.MODEL_RANGE_CHECK]
+    assert list(check["Part"]) == ["80007000"] and set(check["Severity"]) == {"Review"}
+    assert _row(run, rg.RANGE_VALVE)["Status"] == "Match"
+
+
+def test_range_position():
+    own = order_issues.own_models("4PE-12-2NU-0D")
+    rng = order_issues.model_ranges("Housing cover 4VC-…to 4NC-12.2")[0]
+    assert order_issues.range_position(rng, own) == order_issues.RANGE_INSIDE
+    rng = order_issues.model_ranges("x 4VC..4NC-12")[0]
+    assert order_issues.range_position(rng, own) == order_issues.RANGE_INSIDE
+    rng = order_issues.model_ranges("x 4VE-7 TO 4TE-12")[0]
+    assert order_issues.range_position(rng, own) == order_issues.RANGE_OUTSIDE
+    rng = order_issues.model_ranges("x 2KC..4NC-12")[0]
+    assert order_issues.range_position(rng, own) == order_issues.RANGE_UNKNOWN
+    assert order_issues.model_keys("Terminal VGA-110A", digit=True) == []
+    assert order_issues.model_keys("Reman Housing 4PE-12", digit=True)[0][0] == "4PE12"
+
+
+def test_packaging_group_contents_are_packaging(tmp_path):
+    run = _run(tmp_path).run
+    assert set(run.packaging["Part"]) >= {rg.BOLT, rg.SHIP_LABEL}
+    assert rg.BOLT not in set(run.side_by_side["Part"])
+
+
+def test_label_suggestions():
+    from bom_compare.macola_loader import load_macola_frame
+    from bom_compare.matching import SUGGESTED, match_parts
+    tree = [(1, "963-7000-03", "LABEL,A", "", 1, "EA", {}), (1, "80011000", "LABEL,WARNING HOT", "", 1, "EA", {}),
+            (1, "80011001", "LABEL,OTHER", "", 1, "EA", {})]
+    mac = load_macola_frame(syn.macola_query_result(model=rg.MODEL, tree=tree), model=rg.MODEL).lines
+    sap = load_cs12_rows(*c.split(c.rows("900000999", "SYN", [
+        c.item(1, "0010", "500070631", "Label B"), c.item(1, "0020", "500070999", "label,warning  HOT"),
+        c.item(1, "0030", "700070999", "LABEL,OTHER")]))).lines
+    t = match_parts(mac, sap)
+    sug = t[t["Status"] == SUGGESTED]
+    pairs = set(zip(sug["Macola part"], sug["SAP part"]))
+    assert pairs == {("963700003", "500070631"), ("80011000", "500070999")}
+    assert set(sug["Confidence"]) == {"High"}

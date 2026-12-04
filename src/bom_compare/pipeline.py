@@ -21,7 +21,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import configuration, cs12_compare, order_issues, raw_sheets
+from . import configuration, cs12_compare, cs12_loader, order_issues, raw_sheets
 from .cs12_loader import is_cs12_file, load_cs12_file
 from .macola_loader import load_macola_frame
 from . import parttypes
@@ -99,7 +99,7 @@ def run_full(opts: RunOptions) -> RunResult:
     extra_info += status.info
     if getattr(sap, "format", "") == "CS12":
         base = sap.header.get("base_qty")
-        extra_info.append(("SAP quantities", f"CS12 Component quantity divided by Base Qty {base if base else 1:g}"))
+        extra_info.append(("SAP quantity basis", cs12_loader.QUANTITY_BASIS.format(base=base if base else 1)))
     elif opts.order_qty is not None:
         qty_source = "given by the user"
     elif sap.header.get("order_qty_header"):
@@ -108,6 +108,8 @@ def run_full(opts: RunOptions) -> RunResult:
         qty_source = "default 1 (no RawHeader quantity found)"
     if getattr(sap, "format", "") != "CS12":
         extra_info.append(("SAP order quantity used", f"{sap.header.get('order_qty', '')} ({qty_source})"))
+        extra_info.append(("SAP quantity basis", "Production order: each line's quantity is already the total for "
+                                                 "the order; divided by the order quantity, not multiplied down"))
     as_of = as_of or getattr(macola, "as_of", None)
     raw_tabs = _raw_tabs(macola, sap, opts, extra_info, as_of)
 

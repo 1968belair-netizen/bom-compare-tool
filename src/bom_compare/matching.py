@@ -203,6 +203,29 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
         m_left.discard(mk)
         s_left.discard(sk)
 
+    # 3b. Label suggestions (jacob 2026-12-04): pairs Jacob named, and SAP 5000xxxxx items whose
+    # description is word for word a Macola description (spacing and case ignored). High, never accepted.
+    for mk_raw, sk_raw, why in [(m, s_, "pair named by Jacob (labels)") for m, s_ in KNOWN_LABEL_PAIRS]:
+        mk, sk = _find(mk_raw, m_info), _find(sk_raw, s_info)
+        if mk and sk and mk in m_left and sk in s_left and (mk, sk) not in rejected:
+            add(mk, sk, SUGGESTION, "High", SUGGESTED, f"Suggested: {why}; confirm in the Cross-reference sheet.")
+            m_left.discard(mk)
+            s_left.discard(sk)
+    by_desc: dict = {}
+    for mk in sorted(m_left):
+        by_desc.setdefault(_same_text(m_info[mk]["desc"]), []).append(mk)
+    for sk in sorted(s_left):
+        if not SAP_LABEL_NUMBER.match(sk.lstrip("0")):
+            continue
+        key = _same_text(s_info[sk]["desc"])
+        cands = [mk for mk in by_desc.get(key, []) if mk in m_left and (mk, sk) not in rejected] if key else []
+        if len(cands) == 1:
+            mk = cands[0]
+            add(mk, sk, SUGGESTION, "High", SUGGESTED,
+                f"Same description word for word ('{m_info[mk]['desc']}'); confirm in the Cross-reference sheet.")
+            m_left.discard(mk)
+            s_left.discard(sk)
+
     # 4. Suggestions inside matched group pairs.
     if group_result is not None:
         cands = []
@@ -319,6 +342,16 @@ def _find(value: str, info: dict) -> str:
         if cand in info:
             return cand
     return ""
+
+
+# jacob 2026-12-04 (4PE-12 review): label pairs to suggest (Macola number, SAP number)
+KNOWN_LABEL_PAIRS = [("963-7000-03", "500070631"), ("996-0023-01", "500070646"), ("996-0001-01", "500070639")]
+SAP_LABEL_NUMBER = re.compile(r"^5000\d{5}$")
+
+
+def _same_text(desc) -> str:
+    """Description for a word-for-word comparison: case and all spacing ignored."""
+    return re.sub(r"\s+", "", str(desc or "")).upper()
 
 
 def _same_qty_unit(a: dict, b: dict, unit_map: UnitMap) -> bool:

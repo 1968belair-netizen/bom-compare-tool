@@ -18,8 +18,11 @@ cell and value in the next filled cell.
 
 - Explosion level is ".1", "..2", "...3": the number is the level. The tree is built from the
   level order: a row's parent is the nearest row above it one level up.
-- Quantities: qty_per_parent is Component quantity as given; qty_extended is Component
-  quantity divided by the header Base Qty (jacob's rule). A CS12 list shows quantities for
+- Quantities: qty_per_parent is Component quantity as given, which is per ONE parent (jacob
+  2026-12-04: not a cumulative total). qty_extended multiplies down the path like Macola: level 1
+  is Component quantity / header Base Qty, deeper levels are parent qty_extended x Component
+  quantity (30805387 > 30227384 qty 2 > conrod 30213102 qty 1 = 2 per compressor). QUANTITY_BASIS
+  says so on Run info. A CS12 list shows quantities for
   the Reqd Qty entered, so when Reqd Qty differs from Base Qty a warning says so
   (docs/questions.md P3).
 - Special Procurement Type 50 = phantom. A row with components below it is a subassembly.
@@ -90,6 +93,8 @@ HEADER_LABELS = {
     "reqd_qty": ("reqd qty", "required qty", "required quantity"),
 }
 
+QUANTITY_BASIS = ("CS12: Component quantity is per parent; multiplied down the path (level 1 divided by "
+                  "Base Qty {base:g})")
 PHANTOM_PROCUREMENT = "50"
 DATE_YMD = re.compile(r"(?<!\d)(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
 DATE_MDY = re.compile(r"(?<!\d)(\d{2})[-_.]?(\d{2})[-_.]?(20\d{2})(?!\d)")
@@ -316,7 +321,9 @@ def load_cs12_rows(header_rows: list, columns: list, rows: list, source_name: st
         rec["parent_line_id"] = parent["line_id"] if parent else None
         rec["level"] = (parent["level"] + 1) if parent else 1
         rec["path"] = f"{parent['path']} > {rec['part']}" if parent else rec["part"]
-        rec["qty_extended"] = rec["qty_per_parent"] / base
+        # jacob 2026-12-04: CS12 Component quantity is per ONE parent, not a cumulative total, so
+        # flattening multiplies down the path exactly as for Macola (level 1 is per Base Qty).
+        rec["qty_extended"] = (parent["qty_extended"] if parent else 1.0 / base) * rec["qty_per_parent"]
         item_no = to_text(cell(row, "item"))
         items.append({
             "line_id": line_id,

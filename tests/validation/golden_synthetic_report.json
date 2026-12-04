@@ -687,6 +687,7 @@
   ["SAP input", "RawData export of 900000100"],
   ["Configuration", "Not configurable (simple BOM comparison). No configurable material named."],
   ["SAP order quantity used", "1.0 (from the export's RawHeader sheet)"],
+  ["SAP quantity basis", "Production order: each line's quantity is already the total for the order; divided by the order quantity, not multiplied down"],
   ["Layer 2", "Group matching and part matching ran."],
   ["SAP order qty", 1],
   ["SAP source file", "TST-100-SYN_BoM_900000100_9999_20261203.xlsx"],
