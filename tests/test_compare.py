@@ -91,7 +91,11 @@ def test_discrepancies_are_all_non_matches(run):
 
 
 def test_categories(run):
-    assert _row(run, "70000190")["Category"] == "Packaging"
+    pk = run.packaging.set_index("Part")
+    assert pk.loc["70000190", "Category"] == "Packaging"  # moved to 'Packaging (separate review)'
+    assert pk.loc["70000190", "Severity"] == "Review"
+    assert dict(zip(run.packaging["Part"], run.packaging["Status"])) == syn.EXPECTED_PACKAGING
+    assert "70000190" not in set(run.side_by_side["Part"])
     assert _row(run, "70000140")["Category"] == "Oil"
     assert _row(run, "70000150")["Category"] == "Paint"
 
@@ -117,11 +121,13 @@ def test_only_active_lines_compared(run, macola):
 
 
 def test_sap_part_inactive_in_macola_is_a_finding(run):
+    # case A: 70000196 starts on the same parent the day 70000195 ended (hand check 2026-12-04)
     r = _row(run, "70000195")
-    assert r["Status"] == INACTIVE_IN_MACOLA and r["Severity"] == "High"
-    assert "ended 2026-06-01" in r["Note"]
+    assert r["Status"] == "SAP uses a part obsolete in Macola" and r["Severity"] == "High"
+    assert "ended 2026-06-01" in r["Note"] and "Macola uses 70000196" in r["Note"]
+    assert "Verify which part BITZER US should use." in r["Note"]
     assert r["Macola number"] == "70000195" and r["Macola inactive lines"]
-    assert _row(run, "70000196")["Status"] == MISSING_IN_SAP  # the replacement
+    assert _row(run, "70000196")["Status"] == "Replacement not in SAP (SAP uses the old part)"
 
 
 def test_active_group_whose_children_are_all_inactive_becomes_a_part(macola, sap):

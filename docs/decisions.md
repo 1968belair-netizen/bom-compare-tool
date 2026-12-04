@@ -225,3 +225,57 @@ Built from it (v0.9.1):
   double-click BOMCompare.exe, green = ready / red = follow the message. The override is mentioned only in a
   short "For Jacob / IT" section.
 - Supersedes D1 above: the app no longer needs `config.local.ini` at all; when present it is read next to the exe.
+
+## Hand check of 4HTE-15-2NU-0K (Jacob, 2026-12-03; applied 2026-12-04)
+
+### Answers
+- **Likely (boss to confirm):** piston 302700-43 and connecting rod 302114-51, 4 each, are correct for
+  4HTE-15-2NU-0K. SAP's piston phantom 30809169 is empty, so SAP has no piston or rod for this model. A complete
+  piston phantom would normally also hold the wrist (piston) pin; the empty-piston finding says so.
+- **Confirmed:** the CO2 model needs check valve 361204-03 ("MOD FOR CO2"). SAP uses 36120401, which Macola
+  obsoleted. Jacob gives the reason as a US-specific part. The tool never infers that reason itself.
+- **Likely:** paint. Macola's 0.085 gal is likely correct. SAP's 1 GAL under a 0.328 KG top-coat phantom is a finding to verify.
+- **Confirmed:** INT = Kriwan SE-B motor protection module (Abbreviations: confidence high).
+- **Confirmed:** 2T.2N in a description refers to the compressor models 2T.2 / 2N.2 (Abbreviations).
+- **Confirmed:** strainer 36200101 (Macola) and suction gas filter 36201003 (SAP) are DIFFERENT parts, so both stay
+  findings. The Macola strainer's description names other models (2T.2N); check that it is the right strainer for this model.
+
+### Still to verify (Run info, "Open hand-check items", shown for 4HTE-15-2NU-0K only)
+- M10x30 screw counts: SHC 380306-32, 2 vs 14; HHC 380156-06, 28 vs 30.
+- Is Macola PLT,INSUL the same part as SAP "Insulating foil without any text" 37590405? (Likely yes.)
+- Meaning of OCR (PIPE,OCR) and T/P/N (skid).
+- Boss to confirm: pistons, rods, wrist pin, paint quantity.
+
+### Changes
+1. **Obsolete parts.** The tool reports only what the data proves and never says why a part was obsoleted.
+   - **Case A.** SAP has a part that is obsolete in Macola (by flag, end date or description), and its replacement is active
+     on the Macola BOM. The finding is "SAP uses a part obsolete in Macola" (High), with the note "SAP uses a part
+     that's obsolete in Macola; Macola uses X. Verify which part BITZER US should use." The note also says how the
+     replacement was linked. The links are tried in this order:
+     1. REPLACED BY / USE in the old part's description.
+     2. REPLACES in the replacement's description.
+     3. "Linked on the BOM": the one active line under the same Macola parent that starts on the day the old line ended.
+     4. The one Macola-only part under the same parent with the same 6-digit base number.
+
+     The laptop rerun should confirm which link connects 36120401 to 361204-03.
+   - **Case B.** No replacement is on the Macola BOM. The finding is "SAP carries a part Macola dropped" (Review),
+     with the note "... (no replacement on the Macola BOM). Verify whether it's still needed."
+   - **Case C.** SAP has the replacement. It is counted as a match, with the note "old part X obsolete in Macola".
+   - **"Reason (Jacob)" column on 'Parts compared'.** It has a drop-down: US-specific part / Simple supersession /
+     Design change / Other. It is blank by default, is read back from the previous report by part number, and is
+     shown in the note as given.
+   - **"US-specific parts" sheet (editable: part number, note).** It is seeded with 361204-03. A finding says
+     "BITZER US uses a US-specific part (X)" only when the Macola replacement is on this list.
+   - **Main findings theme "SAP uses a part obsolete in Macola".** It shows the A and B counts and replaces the
+     "Superseded parts" theme. A "Findings for SAP team" sheet does not exist yet; when one is added, it uses the same theme.
+2. **Packaging.** Boxes, skids, bags and shipping or field labels move from 'Parts compared' and 'Discrepancies' to
+   their own sheet, 'Packaging (separate review)', with severity Review. SAP likely keeps packaging on separate BOMs;
+   that structure is not yet confirmed. The Summary shows "Packaging lines for separate review: n" in Main findings and
+   under the parts table, and these lines are not in the High totals. This supersedes the earlier "Packaging not on SAP
+   order: n" wording. The no-drop checks count the packaging sheet together with 'Parts compared'.
+3. **"Rejected matches" sheet (editable: Macola part, SAP part, reason).** It is read back from the previous report.
+   A rejected pair is never proposed, suggested or paired again. It is seeded with 36200101 / 36201003 and
+   36111408 / 36611421 (pressure relief valve vs sealing screw).
+4. **Empty piston phantom.** The note says that the phantom would normally hold the piston, the connecting rod and the wrist pin.
+5. **Abbreviations.** INT is now high confidence; 2T.2N is added; OCR and T/P/N stay open. When a previous report
+   still has the old, unchanged seed rows, they are upgraded. Rows Jacob edited are kept as written.

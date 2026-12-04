@@ -107,7 +107,7 @@ MTR,motor,high,Macola
 FXG,fixing (mounting),high,Macola
 HTR,heater,high,Macola
 CRNKCSE,crankcase,high,Macola
-INT,motor protection module (Kriwan / SE-B),medium,Macola
+INT,motor protection module (Kriwan SE-B; confirmed by Jacob 2026-12-03),high,Macola
 CBL,cable,high,Macola
 GND / GRNDNG / GRND,ground / grounding,high,Macola
 CNDCTR,conductor,high,Macola
@@ -139,5 +139,17 @@ GRP,group (phantom),high,both
 KIT / ASSY,kit / assembly,high,Macola
 OBS / OBSOLETE / OBS-REP. / RPLCD / REPL / REPLACED BY / RPLCS / RPLS / REPLACES / USE,obsolete / replaced-by notes: strip before reading the part type,high,Macola
 VMI / MOQ / ORDER ROLLS ONLY,purchasing notes: ignore for matching,high,Macola
-OCR / 2T.2N / T/P/N,unknown: Jacob to fill in,low,both
+2T.2N,compressor models 2T.2 / 2N.2 (other models named in a description; confirmed by Jacob 2026-12-03),high,Macola
+OCR / T/P/N,unknown: open hand-check item (PIPE OCR; T/P/N on skids),low,both
 """
+
+# Seed rows replaced by newer seed rows when a previous report still has them unchanged
+# (jacob's hand check 2026-12-04). Rows Jacob edited are kept as he wrote them.
+ABBREVIATION_UPGRADES = {
+    ("INT", "motor protection module (Kriwan / SE-B)", "medium", "Macola"): [
+        ("INT", "motor protection module (Kriwan SE-B; confirmed by Jacob 2026-12-03)", "high", "Macola")],
+    ("OCR / 2T.2N / T/P/N", "unknown: Jacob to fill in", "low", "both"): [
+        ("2T.2N", "compressor models 2T.2 / 2N.2 (other models named in a description; confirmed by Jacob "
+                  "2026-12-03)", "high", "Macola"),
+        ("OCR / T/P/N", "unknown: open hand-check item (PIPE OCR; T/P/N on skids)", "low", "both")],
+}

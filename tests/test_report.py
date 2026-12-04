@@ -99,7 +99,7 @@ def test_sap_part_inactive_in_macola_is_a_finding(run):
     row = run.inactive[run.inactive["Macola number"] == "70000195"].iloc[0]
     assert row["In SAP (active)"] == "Yes" and row["Finding"]
     l1 = run.side_by_side.set_index("Part")
-    assert l1.loc["70000195", "Status"] == "Inactive in Macola"
+    assert l1.loc["70000195", "Status"] == "SAP uses a part obsolete in Macola"
 
 
 # ---------------------------------------------------------------- workbook
