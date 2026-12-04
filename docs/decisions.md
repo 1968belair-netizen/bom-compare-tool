@@ -474,3 +474,23 @@ The report listed symptoms, not causes. A short **Corrections** workbook is now 
 - on a master BOM (CS12), groups from the original load are never classified: the original load is the change number
   with the earliest valid-from date when the BOM has at least two dated change numbers (500000037576, 07/01/2026, on
   the 4PE-12 BOM); only groups added later (e.g. 500000037826) are judged. Jacob's override: questions.md C7.
+
+## CS12 open questions P3–P5 approved (Jacob, 2026-12-04)
+Moved here from `docs/questions.md`; approved as chosen.
+
+- **P3. CS12 quantities.** Level-1 quantities are divided by Base Qty, with a Run info warning when Reqd Qty
+  differs from Base Qty (CS12 shows quantities for the Reqd Qty entered). Deeper levels are per parent and are
+  multiplied down the path (v0.9.6, "Accuracy fixes" above).
+- **P4. Object-dependency column.** The loader accepts a column headed "Object dependency", "Object dependencies",
+  "Obj. dependency", "Dependency", "Selection condition" or "OD"; blank, "-", "N", "No", "0" or "False" = no
+  dependency, anything else (X or a dependency name) = has one. The names are fixed to the real header once the
+  first real export with that column arrives.
+- **P5. Two-date matching key.** Lines are matched on parent path (part numbers of the parents) + item number; a
+  renumbered phantom's items show as ended and added. **Addition (Jacob):** when the same parent + item number
+  appears twice (e.g. an ended line and its replacement), valid-from tells them apart. Matching passes, most
+  specific first: path + item + component + valid-from, path + item + component, path + item + valid-from,
+  path + item; within a key, records pair in valid-from order (`cs12_compare.match_items`).
+
+## Releases (Jacob, 2026-12-04)
+No release yet. The next release comes after the Corrections workbook is merged.
+
