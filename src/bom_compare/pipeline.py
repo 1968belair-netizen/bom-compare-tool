@@ -24,7 +24,7 @@ import pandas as pd
 from . import order_issues
 from .macola_loader import load_macola_frame
 from . import parttypes
-from .report import (ABBREVIATIONS, CROSSREF, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
+from .report import (ABBREVIATIONS, CROSSREF, FINDINGS_SHEET, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
                      ComparisonRun, detect_other_model, rejected_frame, rejected_pairs, run_comparison,
                      write_workbook)
 from .sap_loader import load_sap_file
@@ -157,7 +157,8 @@ def read_previous_sheets(path: Path) -> dict:
     Missing sheets are skipped."""
     try:
         return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES, RUN_INFO, PART_TYPES, ABBREVIATIONS,
-                                         US_SPECIFIC, REJECTED, PARTS), as_text=True)
+                                         US_SPECIFIC, REJECTED, PARTS, FINDINGS_SHEET),
+                                  as_text=True)
     except Exception as e:  # noqa: BLE001 - shown to the user
         raise PipelineError(f"Can't read the previous report {path.name}: {e}") from e
 

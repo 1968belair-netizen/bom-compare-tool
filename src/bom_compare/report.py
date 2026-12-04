@@ -3,6 +3,7 @@
 Sheet order (management reads the first two; the rest is detail and input for the next run):
 
     Summary             counts by status and severity, top findings, validation-gate status
+    Findings for SAP team  one row per issue for the SAP team (Status / Reason / Notes read back next run)
     Side by side        Macola left, SAP right, indented by level, aligned on matched parts
     Parts compared      Layer 1: every part flattened through groups, one row per part
     Discrepancies       Layer 1 rows that are not a plain Match
@@ -47,7 +48,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
-from . import findings, order_issues, parttypes, sheets
+from . import findings, order_issues, parttypes, sap_findings, sheets
 from .categories import PACKAGING
 from .normalize import match_key, normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
@@ -70,6 +71,7 @@ PART_TYPES = parttypes.PART_TYPES
 ABBREVIATIONS = parttypes.ABBREVIATIONS
 RUN_INFO = "Run info"
 PACKAGING_SHEET = "Packaging (separate review)"
+FINDINGS_SHEET = sap_findings.SHEET
 US_SPECIFIC = findings.US_SPECIFIC
 REJECTED = "Rejected matches"
 REJECTED_COLUMNS = ["Macola part", "SAP part", "Reason"]
@@ -94,8 +96,11 @@ SHEET_ORDER = [SUMMARY, SIDE_BY_SIDE, PARTS, DISCREPANCIES, GROUP_MAP, UNMATCHED
                INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, PART_TYPES, ABBREVIATIONS, RUN_INFO]
 SHEET_ORDER[SHEET_ORDER.index(DISCREPANCIES) + 1:SHEET_ORDER.index(DISCREPANCIES) + 1] = [PACKAGING_SHEET]
 SHEET_ORDER[SHEET_ORDER.index(ABBREVIATIONS) + 1:SHEET_ORDER.index(ABBREVIATIONS) + 1] = [US_SPECIFIC, REJECTED]
+SHEET_ORDER.insert(1, FINDINGS_SHEET)
 
 SHEET_GUIDE = [
+    (FINDINGS_SHEET, "One row per issue for the SAP team, with evidence and a suggested check. Fill in Status, "
+                     "Reason and Notes, then use this report as 'previous report' to carry them forward."),
     (SIDE_BY_SIDE, "Both BOMs as trees: Macola left, SAP right, matched parts on the same row."),
     (PARTS, "Every part, flattened through groups and subassemblies, quantity per one model."),
     (DISCREPANCIES, "The rows of 'Parts compared' that are not a plain Match."),
@@ -267,6 +272,7 @@ class ComparisonRun:
     packaging: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=LAYER1_COLUMNS))
     us_specific: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=findings.US_SPECIFIC_COLUMNS))
     rejected: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=REJECTED_COLUMNS))
+    sap_findings: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=sap_findings.COLUMNS))
 
     @property
     def other_model_line_count(self) -> int:
@@ -794,6 +800,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         packaging=packaging, us_specific=us_frame, rejected=rej_frame,
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
+    run.sap_findings = sap_findings.build(run, previous_sheets.get(FINDINGS_SHEET),
+                                          reasons_from(previous_sheets.get(PARTS)))
     return run
 
 
@@ -931,6 +939,8 @@ WIDTHS = {
     "Macola lines": 12, "SAP lines": 12, "Phantom evidence": 32, "Suggestion detail": 40,
     "Reason": 26, "Finding": 32, "Role": 30, "Number as given": 17, "Part (matching key)": 16,
     "Type": 32, "Macola group": 30, "SAP group": 30,
+    "Issue no.": 8, "Theme": 28, "What's wrong": 50, "Evidence": 62, "Suggested check or fix": 42,
+    "Reason (Jacob)": 26, "Notes": 30, "Issue key": 22,
 }
 TEXT_COLUMNS = {"Part", "Number as given", "Part (matching key)", "Macola number", "SAP number",
                 "Macola part", "SAP part", "Macola group", "SAP group", "Suggested match", "From unit",
@@ -951,6 +961,7 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     guide = dict(SHEET_GUIDE)
 
     _summary_sheet(wb, run)
+    _findings_sheet(wb, run, guide[FINDINGS_SHEET])
     _side_sheet(wb, run, guide[SIDE_BY_SIDE])
     _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
     moved = ""
@@ -1158,6 +1169,33 @@ def _formats(ws, columns: list, first_row: int) -> None:
             if fmt != "@" and not isinstance(row[0].value, (int, float)):
                 continue
             row[0].number_format = fmt
+
+
+# ---- Findings for SAP team
+
+def _findings_sheet(wb, run: ComparisonRun, description: str) -> None:
+    """One row per issue; Severity colours the row (always written too); Status is a drop-down."""
+    from openpyxl.worksheet.datavalidation import DataValidation
+    cols = sap_findings.COLUMNS
+    _table(wb, FINDINGS_SHEET, run.sap_findings, cols, description,
+           empty_note="No issues found.")
+    ws = wb[FINDINGS_SHEET]
+    h = sheets.HEADER_ROW
+    sev = cols.index("Severity") + 1
+    wrap = {cols.index(c) + 1 for c in ("Theme", "What's wrong", "Evidence", "Suggested check or fix", "Notes",
+                                        findings.REASON)}
+    for row in ws.iter_rows(min_row=h + 1, max_row=ws.max_row):
+        color = SEVERITY_FILL.get(row[sev - 1].value) if row[sev - 1].value else None
+        for c in row:
+            if color:
+                c.fill = PatternFill("solid", fgColor=color)
+            c.alignment = Alignment(vertical="top", wrap_text=c.column in wrap)
+    col = get_column_letter(cols.index("Status") + 1)
+    dv = DataValidation(type="list", formula1='"' + ",".join(sap_findings.STATUS_CHOICES) + '"',
+                        allow_blank=True, showErrorMessage=True, errorTitle="Status",
+                        error="Choose Open, Confirmed or Not an issue.")
+    ws.add_data_validation(dv)
+    dv.add(f"{col}{h + 1}:{col}{max(ws.max_row, h + 1) + 200}")
 
 
 # ---- Side by side
