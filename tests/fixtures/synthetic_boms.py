@@ -209,16 +209,16 @@ def _d(text):
     return _dt.datetime.fromisoformat(text) if text else None
 
 
-def macola_query_result(as_of: _dt.date = AS_OF) -> pd.DataFrame:
+def macola_query_result(as_of: _dt.date = AS_OF, model: str | None = None, tree: list | None = None) -> pd.DataFrame:
     """Shaped like sql/macola_bom_explosion.sql output (same aliases, same order).
 
     active_path / active_same_component / qty_extended are computed the way
     the SQL does, so the loader's own checks can be compared with them.
     """
     as_of_dt = _dt.datetime.combine(as_of, _dt.time())
-    rows, stack = [], {0: (MACOLA_MODEL, "", "", 1.0, 1)}
+    rows, stack = [], {0: (model or MACOLA_MODEL, "", "", 1.0, 1)}
     seq_counter: dict = {}
-    for lvl, comp, d1, d2, qty, unit, extra in _MACOLA_TREE:
+    for lvl, comp, d1, d2, qty, unit, extra in (tree if tree is not None else _MACOLA_TREE):
         parent, parent_path, parent_key, parent_ext, parent_active = stack[lvl - 1]
         seq = seq_counter[parent_key] = seq_counter.get(parent_key, 0) + 10
         key = f"{parent_key}.{seq:05d}" if parent_key else f"{seq:05d}"
