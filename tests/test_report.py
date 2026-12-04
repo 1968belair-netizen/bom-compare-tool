@@ -110,7 +110,8 @@ H = sheets.HEADER_ROW
 def test_workbook_sheets_and_layout(run, tmp_path):
     path = write_workbook(run, tmp_path / "out" / "report.xlsx")
     wb = load_workbook(path)
-    assert wb.sheetnames == rp.SHEET_ORDER
+    # no SAP file here, so no RawHeader to copy
+    assert wb.sheetnames == [n for n in rp.SHEET_ORDER if n != rp.SAP_HEADER_RAW]
     assert wb.sheetnames[0] == "Summary"
     for ws in wb.worksheets:
         assert ws.page_setup.fitToWidth == 1
@@ -134,6 +135,8 @@ def test_workbook_sheets_and_layout(run, tmp_path):
 def test_title_band_description_and_plain_headers(run, tmp_path):
     wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
     for ws in wb.worksheets:
+        if ws.title in rp.raw_sheets.RAW_TITLES:
+            continue  # raw source tabs are plain: notes, then the input's own header row
         assert ws["A1"].value == ws.title.upper()  # capitals for the sheet title only
         assert ws["A1"].font.name == "Tahoma" and ws["A1"].font.b
         assert ws["A2"].value and not ws["A2"].value.isupper()  # one-line description
@@ -151,7 +154,7 @@ def test_title_band_description_and_plain_headers(run, tmp_path):
 
 def test_logo_on_every_sheet(run, tmp_path):
     wb = load_workbook(write_workbook(run, tmp_path / "r.xlsx"))
-    assert all(len(ws._images) == 1 for ws in wb.worksheets)
+    assert all(len(ws._images) == (0 if ws.title in rp.raw_sheets.RAW_TITLES else 1) for ws in wb.worksheets)
 
 
 def test_report_reads_back_by_label(run, tmp_path):

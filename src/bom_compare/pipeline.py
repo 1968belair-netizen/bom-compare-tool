@@ -21,7 +21,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import order_issues
+from . import order_issues, raw_sheets
 from .macola_loader import load_macola_frame
 from . import parttypes
 from .report import (ABBREVIATIONS, CROSSREF, FINDINGS_SHEET, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
@@ -100,6 +100,7 @@ def run_full(opts: RunOptions) -> RunResult:
         qty_source = "default 1 (no RawHeader quantity found)"
     extra_info.append(("SAP order quantity used", f"{sap.header.get('order_qty', '')} ({qty_source})"))
     as_of = as_of or getattr(macola, "as_of", None)
+    raw_tabs = _raw_tabs(macola, sap, opts, extra_info, as_of)
 
     unit_map = UnitMap(tolerance=opts.tolerance)
     previous_sheets: dict = {}
@@ -125,7 +126,7 @@ def run_full(opts: RunOptions) -> RunResult:
         previous_sheets=previous_sheets, extra_info=extra_info, validated_by=opts.validated_by,
         layer2_built=l2.group_map is not None, extra_anomalies=l2.anomalies, unit_changes=l2.unit_changes,
         crossref=l2.crossref, overrides=l2.overrides, other_model=l2.other_model,
-        model_equivalences=equivalences, vocab=vocab,
+        model_equivalences=equivalences, vocab=vocab, raw_sheets=raw_tabs,
     )
 
     out = output_path(opts.out, model, sap.header)
@@ -145,6 +146,34 @@ def run_full(opts: RunOptions) -> RunResult:
 
 
 # ---------------------------------------------------------------- inputs
+
+def _raw_tabs(macola, sap, opts: RunOptions, extra_info: list, as_of) -> list:
+    """The raw source tabs: Macola query result, SAP sheet read, SAP RawHeader (when present)."""
+    tabs = []
+    frame = getattr(macola, "raw_frame", None)
+    if frame is not None:
+        info = dict(extra_info)
+        run_at = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        as_of_text = as_of.strftime("%Y-%m-%d") if hasattr(as_of, "strftime") else (str(as_of) if as_of else "today")
+        model = getattr(macola, "model", "") or opts.live_model or opts.model
+        if opts.live_model:
+            source = (f"Source: live read-only SQL, server {info.get('Macola server', '?')}, "
+                      f"database {info.get('Macola database', '?')}")
+        else:
+            source = f"Source: saved Macola query result {Path(opts.macola_file).name}"
+        raw = raw_sheets.from_frame(frame, raw_sheets.MACOLA_RAW)
+        raw.notes = [
+            f"{source}, model {model}, as-of {as_of_text}, run {run_at}. Every row the query returned "
+            "(inactive and obsolete lines included), its columns and names, values exactly as returned.",
+            f"{raw.row_count} rows. Line number on the other sheets = row on this tab minus "
+            f"{raw.first_data_row - 1}.",
+        ]
+        tabs.append(raw)
+    for raw in (getattr(sap, "raw_sheet", None), getattr(sap, "raw_header_sheet", None)):
+        if raw is not None:
+            tabs.append(raw)
+    return tabs
+
 
 def read_table(path: Path) -> pd.DataFrame:
     if path.suffix.lower() == ".csv":
