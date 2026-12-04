@@ -55,6 +55,14 @@ _KIND_STOP = {"GROUP", "GRP", "ASSY", "ASSEMBLY", "KIT", "SET", "FOR", "AND", "W
 
 MODEL_TOKEN = re.compile(r"(?<![A-Z0-9])(\d?\s?[A-Z]{2,5})\s*-\s*(\d{1,3})([A-Z]{0,3})(?![A-Z0-9])")
 
+# A model range in a description, e.g. "4VC-…to 4NC-12.2", "4VC..4NC-12", "4VE-7 TO 4NE-20" (jacob 2026-12-04)
+RANGE_TOKEN = re.compile(
+    r"(?<![A-Z0-9])(\d)([A-Z]{1,5})(?:\s*-\s*(\d{1,3}(?:\.\d)?)[A-Z]{0,3})?\s*-?\s*"
+    r"(?:(?:…|\.{2,3})\s*(?:TO\s+)?|TO\s+)(\d)([A-Z]{1,5})\s*-\s*(\d{1,3}(?:\.\d)?)[A-Z]{0,3}(?![A-Z0-9])")
+OWN_KEY = re.compile(r"^(\d)([A-Z]+?)(\d{1,3})")
+MODEL_RANGE_CHECK = "Model range – check"
+RANGE_INSIDE, RANGE_OUTSIDE, RANGE_UNKNOWN = "inside", "outside", "unknown"
+
 MODEL_EQUIVALENCES = "Model equivalences"  # section on the Run info sheet
 EQUIV_HEADER = ("Model on the SAP order", "Same model as")
 
@@ -100,10 +108,63 @@ class OtherModelPhantom:
         return f"added by change {self.change or '(no number)'} valid from {self.valid_from or '(no date)'}"
 
 
-def model_keys(text: str) -> list[tuple[str, str]]:
-    """(match key, as written) for each model name in text. Key: no spaces or dashes, SAP suffix K removed."""
+def requires_digit(own: set) -> bool:
+    """The family's model pattern (jacob 2026-12-04): when the compared model starts with a digit
+    (4PE-12, 4HTEU-20L), only tokens that start with a digit are models; 'VGA-110A' is a terminal type."""
+    return any(k[:1].isdigit() for k in own)
+
+
+def model_ranges(text: str) -> list[tuple]:
+    """Model ranges in text: (as written, start digit, start letters, start size or None, end digit,
+    end letters, end size)."""
     out = []
-    for m in MODEL_TOKEN.finditer(str(text or "").upper()):
+    for m in RANGE_TOKEN.finditer(str(text or "").upper()):
+        out.append((m.group(0).strip(), m.group(1), m.group(2), float(m.group(3)) if m.group(3) else None,
+                    m.group(4), m.group(5), float(m.group(6))))
+    return out
+
+
+def _without_ranges(text: str) -> str:
+    return RANGE_TOKEN.sub(" ", str(text or "").upper())
+
+
+def range_position(rng: tuple, own: set) -> str:
+    """Is a compared model inside the range? 'inside', 'outside' or 'unknown'.
+
+    The models of a range are ordered by cylinder count (the leading digit) and the first letter of
+    the family, between the two end letters (V…N covers V, T, P, N); at an end letter the size decides.
+    When the two ends have a different cylinder count, or no compared model can be read, the order
+    can't be determined: 'unknown' (finding 'Model range – check', contents compared normally).
+    """
+    _w, d1, l1, s1, d2, l2, s2 = rng
+    parsed = [m for m in (OWN_KEY.match(k) for k in own) if m]
+    if d1 != d2 or not parsed:
+        return RANGE_UNKNOWN
+    a, b = l1[0], l2[0]
+    lo, hi = sorted((a, b))
+    for m in parsed:
+        digit, letter, size = m.group(1), m.group(2)[0], float(m.group(3))
+        if digit != d1:
+            continue
+        if a == b == letter:
+            if (s1 is None or size >= s1) and size <= s2:
+                return RANGE_INSIDE
+        elif lo < letter < hi:
+            return RANGE_INSIDE
+        elif letter == a and (s1 is None or size >= s1):
+            return RANGE_INSIDE
+        elif letter == b and size <= s2:
+            return RANGE_INSIDE
+    return RANGE_OUTSIDE
+
+
+def model_keys(text: str, digit: bool = False) -> list[tuple[str, str]]:
+    """(match key, as written) for each model name in text. Key: no spaces or dashes, SAP suffix K removed.
+    digit: only tokens starting with a digit count (requires_digit). Model ranges are left out (model_ranges)."""
+    out = []
+    for m in MODEL_TOKEN.finditer(_without_ranges(text)):
+        if digit and not m.group(1).strip()[:1].isdigit():
+            continue
         family, size, suffix = re.sub(r"\s", "", m.group(1)), m.group(2), m.group(3)
         if suffix.endswith("K"):
             suffix = suffix[:-1]
@@ -153,7 +214,7 @@ def equivalences_from_run_info(frame) -> list[tuple[str, str]]:
 
 def kind_text(description: str) -> str:
     """The description without its model names, upper case, single spaces: 'REMAN HOUSING R1'."""
-    t = MODEL_TOKEN.sub(" ", str(description or "").upper())
+    t = MODEL_TOKEN.sub(" ", _without_ranges(description))
     return " ".join(re.sub(r"[^A-Z0-9 ]", " ", t).split())
 
 
@@ -202,6 +263,7 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
         if p is not None and not pd.isna(p):
             kids.setdefault(int(p), []).append(int(r["line_id"]))
     info = _item_info(items)
+    own_first = sorted(own)[0]
 
     def subtree_of(lid):
         out, stack = set(), [lid]
@@ -221,6 +283,7 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
             model=", ".join(dict.fromkeys(w for _, w in keys)), line_ids=ids, kind=kind,
             change=change, valid_from=valid)
 
+    digit = requires_digit(own)
     rows = list(sap_lines.sort_values("line_id").iterrows())
     is_group = {int(r["line_id"]): bool(r["is_phantom"]) or int(r["line_id"]) in kids for _, r in rows}
     found, covered = [], set()
@@ -229,12 +292,17 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
         lid = int(r["line_id"])
         if not is_group[lid] or lid in covered:
             continue
-        keys = model_keys(r["description"])
-        if not keys:
+        keys = model_keys(r["description"], digit)
+        ranges = model_ranges(r["description"])
+        if not keys and not ranges:
             continue
-        if any(k in own for k, _ in keys):
-            own_candidates.append((r, keys))
+        where = [range_position(g, own) for g in ranges]
+        if any(k in own for k, _ in keys) or RANGE_INSIDE in where:
+            own_candidates.append((r, keys or [(own_first, g[0]) for g in ranges[:1]]))
             continue
+        if RANGE_UNKNOWN in where:
+            continue  # 'Model range – check' (range_checks); compared normally
+        keys = keys + [("", g[0]) for g in ranges]
         ids = subtree_of(lid)
         covered |= ids
         found.append(make(r, keys, KIND_PHANTOM if bool(r["is_phantom"]) else KIND_GROUP, ids))
@@ -253,8 +321,52 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
             ids = subtree_of(lid) - covered
             covered |= ids
             found.append(make(r, keys, KIND_VARIANT, ids))
-        found.sort(key=lambda p: p.line_id)
+
+    # jacob 2026-12-04 (4PE-12 rerun): the same change also added reman heads, housing covers and valves.
+    # Any other line added by the same change (number and valid-from) whose description carries a word
+    # that marked those groups and that Macola doesn't have (e.g. REMAN) is one of them, with or
+    # without a model name, unless it has an object dependency.
+    if master_bom and macola_descriptions is not None and found:
+        known = macola_words(macola_descriptions, vocab)
+        signature: dict = {}
+        for p in found:
+            if p.without_rule and p.change:
+                signature.setdefault((p.change, p.valid_from), set()).update(kind_words(p.description) - known)
+        for _, r in rows if signature else []:
+            lid = int(r["line_id"])
+            change, valid, od = info.get(lid, ("", "", False))
+            words = signature.get((change, valid))
+            if lid in covered or od or not words or not (kind_words(r["description"]) & words):
+                continue
+            keys = model_keys(r["description"], digit)
+            ranges = model_ranges(r["description"])
+            where = [range_position(g, own) for g in ranges]
+            other = (keys or ranges) and not any(k in own for k, _ in keys) and not (set(where) - {RANGE_OUTSIDE})
+            ids = subtree_of(lid) - covered
+            covered |= ids
+            found.append(make(r, keys + [("", g[0]) for g in ranges], KIND_GROUP if other else KIND_VARIANT, ids))
+    found.sort(key=lambda p: p.line_id)
     return found
+
+
+def range_checks(sap_lines: pd.DataFrame, own: set, skip=()) -> list[dict]:
+    """Review findings 'Model range – check' for SAP groups whose description names a model range
+    whose order can't be determined. Their contents are compared normally (jacob 2026-12-04)."""
+    if not own or sap_lines.empty:
+        return []
+    skip = set(skip)
+    out = []
+    for _, r in sap_lines.sort_values("line_id").iterrows():
+        lid = int(r["line_id"])
+        if lid in skip:
+            continue
+        unknown = [g[0] for g in model_ranges(r["description"]) if range_position(g, own) == RANGE_UNKNOWN]
+        if unknown:
+            out.append({"source": "SAP", "type": MODEL_RANGE_CHECK, "severity": "Review", "part": str(r["part"]),
+                        "description": str(r["description"]), "line_id": lid,
+                        "detail": (f"Model range {', '.join(unknown)}: can't tell whether the compared model is "
+                                   "inside it, so it is compared normally. Check it belongs to this model.")})
+    return out
 
 
 def other_model_line_ids(phantoms: list[OtherModelPhantom]) -> set:

@@ -403,3 +403,38 @@ about 58 parts missing in Macola.
    groups without rules". The line check accepts SAP qty − Difference = sum of the compared lines.
 5. Tests: `tests/test_model_groups.py` with the synthetic fixture `tests/fixtures/reman_groups.py`, which copies
    the structure (three invented models, one change, Assembly = X, no procurement 50, R1 subgroups).
+
+## Accuracy fixes from the 4PE-12-2NU-0D vs 100035061 review (Jacob, 2026-12-04, v0.9.6)
+
+1. **CS12 quantities are per parent** (critical). "Component quantity" is per one parent, not a cumulative
+   total, so flattening multiplies down the path as for Macola: level 1 = quantity / Base Qty, deeper =
+   parent's extended quantity x quantity (30805387 > 30227384 qty 2 > conrod 30213102 qty 1 = 2 per
+   compressor). Production-order (RawData) quantities stay as they are (already totals for the order).
+   Run info "SAP quantity basis" says which kind was used. Rerun check: without the reman/variant groups,
+   conrods 302131-02 total 4 = Macola 4, piston disks 375909-01 total 8 = Macola 8.
+2. **Model names in descriptions.**
+   - Ranges ("4VC-…to 4NC-12.2", "4VC..4NC-12", "4VE-7 TO 4NE-20") cover a series. Claude's ordering rule
+     (Jacob may refine): same cylinder count (leading digit) at both ends; the compared model is inside when
+     the first family letter lies between the two end letters (V…N covers V, T, P, N), and at an end letter
+     the size decides. Inside → this model (compared normally). Outside → other model. Ends with a different
+     cylinder count → order unknown: "Model range – check" (Review), contents compared normally.
+   - A token is a compressor model only if it fits the family's pattern: when the compared model starts with
+     a digit (4PE-12, 4HTEU-20L), only digit + letters + '-' + number counts. "VGA-110A" is a terminal type.
+   - Rerun check: 30800700 (housing cover 4VC…4NC-12.2) and 30800263 (terminal VGA-110A) compared normally;
+     345506-23, 372422-03, 375904-05/-08, 380340-18 no longer missing in SAP.
+3. **All reman groups.** Jacob confirmed (2026-12-04) the reman groups are on the CE4 series BOM because
+   their dependencies have not been added yet. All 17 in this pair must be caught: housings
+   300004966–300004973, heads 300004837/300004838, housing covers 300004839/300004840, valves
+   300084250/300084252/300004806/300004843/300004844 (change 500000037826, 08/01/2026). Rule added: on a
+   CS12 BOM, once groups without rules are found, any other line added by the same change number and
+   valid-from whose description has the word that marked them and that Macola doesn't have (e.g. "Reman")
+   is one of them too, with or without a model name (other model → other-model group, else variant group),
+   unless it has an object dependency.
+4. **Packaging.** Everything inside a Macola packaging group (description starting "GRP,PKG" or "GRP,PCKG",
+   e.g. 099-0006-00), at any depth, is packaging (bolts, nuts, washers, labels): moved to "Packaging
+   (separate review)" when all of a part's Macola lines are inside such a group.
+5. **Label cross-reference suggestions** (High, Jacob confirms on Cross-reference): 963-7000-03 ↔ 500070631,
+   996-0023-01 ↔ 500070646, 996-0001-01 ↔ 500070639; and any SAP 5000xxxxx item whose description equals a
+   Macola description word for word (spacing and case ignored; only when exactly one Macola part fits).
+
+Tests: `tests/test_model_groups.py`, synthetic fixture `tests/fixtures/reman_groups.py` (invented 7QE-12 family).

@@ -23,6 +23,8 @@ the run if any input line is missing or listed twice.
 
 from __future__ import annotations
 
+import re
+
 import datetime as _dt
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -741,6 +743,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                                      reasons=reasons_from(previous_sheets.get(PARTS)),
                                      rejected=rejected_pairs(rej_frame))
     full_layer1 = refined.table
+    full_layer1 = mark_packaging_groups(full_layer1, macola.lines)
     # jacob 2026-12-04: packaging is reviewed on its own sheet, out of the main comparison and the High totals
     is_pkg = full_layer1["Category"] == PACKAGING
     packaging = full_layer1[is_pkg].copy().reset_index(drop=True)
@@ -763,6 +766,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
             anomalies = [a for a in anomalies if a.get("type") != "Phantom with no components"]
         anomalies += list(extra_anomalies)
     anomalies += order_issues.anomalies(other_model, sap.lines)
+    anomalies += order_issues.range_checks(sap.lines, own_models_of(macola, sap, model_equivalences), other_ids)
     anomalies += refined.anomalies
     anom = anomaly_frame(anomalies)
 
@@ -802,7 +806,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     info.append((f"{order_issues.OTHER_MODEL}s", kinds.count(order_issues.KIND_PHANTOM)))
     info.append((f"{order_issues.OTHER_MODEL_GROUP} (no special procurement 50)", kinds.count(order_issues.KIND_GROUP)))
     info.append((f"{order_issues.VARIANT_GROUP}", kinds.count(order_issues.KIND_VARIANT)))
-    for change, valid, n in order_issues.by_change(other_model):
+    for change, valid, n in order_issues.by_change([p for p in other_model if p.without_rule]):
         info.append((f"Groups added by change {change} on {valid or '(no date)'}", n))
     info.append(("Quantity differences explained by groups without rules",
                  int(pd.Series(explained, dtype=bool).sum()) if len(explained) else 0))
@@ -882,13 +886,56 @@ def raw_line_check(raw_tabs: list, macola, sap) -> tuple | None:
     return ("Line check raw tabs", ("OK: " if ok else "FAIL: ") + "; ".join(parts))
 
 
+PACKAGING_GROUP = re.compile(r"^\s*GRP\s*,\s*(PKG|PCKG)\b", re.I)
+
+
+def packaging_group_lines(lines: pd.DataFrame) -> set:
+    """Macola line ids inside a packaging group (description starts 'GRP,PKG' or 'GRP,PCKG', e.g.
+    099-0006-00), at any depth (jacob 2026-12-04: bolts, nuts, washers and labels in it are packaging)."""
+    if lines is None or lines.empty:
+        return set()
+    kids: dict = {}
+    for lid, p in zip(lines["line_id"].astype(int), lines["parent_line_id"]):
+        if p is not None and not pd.isna(p):
+            kids.setdefault(int(p), []).append(lid)
+    out: set = set()
+    for lid, desc in zip(lines["line_id"].astype(int), lines["description"]):
+        if PACKAGING_GROUP.match(str(desc or "")):
+            stack = list(kids.get(lid, []))
+            while stack:
+                cur = stack.pop()
+                out.add(cur)
+                stack.extend(kids.get(cur, []))
+    return out
+
+
+def mark_packaging_groups(layer1: pd.DataFrame, macola_lines: pd.DataFrame) -> pd.DataFrame:
+    """Category 'Packaging' for parts whose Macola lines all sit inside a Macola packaging group."""
+    inside = packaging_group_lines(macola_lines)
+    if not inside or layer1.empty:
+        return layer1
+    t = layer1.copy()
+    for i, r in t.iterrows():
+        ids = [int(x) for x in str(r.get("Macola lines", "") or "").split(", ") if x.strip().isdigit()]
+        if ids and all(x in inside for x in ids) and r["Category"] != PACKAGING:
+            t.at[i, "Category"] = PACKAGING
+            note = "Inside a Macola packaging group (GRP,PKG): packaging."
+            t.at[i, "Note"] = note + (" " + r["Note"] if r["Note"] else "")
+    return t
+
+
+def own_models_of(macola, sap, equivalences=()) -> set:
+    hdr = sap.header
+    return order_issues.own_models(getattr(macola, "model", ""), hdr.get("material_description", ""),
+                                   hdr.get("file_model", ""), equivalences=equivalences)
+
+
 def detect_other_model(macola, sap, equivalences=(), vocab: parttypes.Vocabulary | None = None) -> list:
     """Other-model phantoms and groups on the SAP BOM, judged against the Macola model, the SAP header
     text and the user's model equivalences (exact model names only, jacob 2026-12-03). On a master BOM
     (CS12) also this model's variant groups without selection rule (jacob 2026-12-04)."""
     hdr = sap.header
-    own = order_issues.own_models(getattr(macola, "model", ""), hdr.get("material_description", ""),
-                                  hdr.get("file_model", ""), equivalences=equivalences)
+    own = own_models_of(macola, sap, equivalences)
     master = getattr(sap, "format", "") == "CS12" or hdr.get("format", "") == "CS12"
     m_lines = getattr(macola, "lines", None)
     descriptions = list(m_lines["description"]) if m_lines is not None and not m_lines.empty else None
@@ -1633,7 +1680,7 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
                                             f"explains {len(p.explained)} quantity difference(s)"
                                             if p.explained else "") if x), fill=RED, wrap=True)
             r += 1
-        for change, valid, n in order_issues.by_change(run.other_model):
+        for change, valid, n in order_issues.by_change([p for p in run.other_model if p.without_rule]):
             put(r, 1, f"Groups added by change {change} on {valid or '(no date)'}: {n}", bold=True)
             ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
             r += 1
