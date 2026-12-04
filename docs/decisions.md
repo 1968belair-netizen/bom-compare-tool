@@ -494,3 +494,24 @@ Moved here from `docs/questions.md`; approved as chosen.
 ## Releases (Jacob, 2026-12-04)
 No release yet. The next release comes after the Corrections workbook is merged.
 
+
+## Corrections rows combined (Jacob's review of the first Corrections file, 2026-12-04)
+
+Layout kept. Rows that are one problem become one row, so each row is one decision for the SAP team:
+1. **Replacement pairs** (renumbered, Review): Macola has the new number ("REPLACES <old>" on the new line,
+   "REPLACED BY <new>" on the old one, or a confirmed cross-reference), SAP has the old number (and maybe some of the
+   new), and SAP's quantities add up to Macola's: "Part-number change, quantity matches (Macola 7 = SAP 3 × new +
+   4 × old in kit K). Replace old with new in K, or accept the old number." When they don't add up the rows stay apart.
+2. **Quantities of one group** (High): two or more quantity differences whose lines sit under the same SAP phantom and
+   the same Macola group: one row naming every part ("SAP group has half of Macola's quantities: one … set missing in
+   SAP, or one extra in Macola" when every ratio is 1/2; twice / same factor / mixed worded to fit).
+3. **Paint** (High, assigned right after groups without rules): every paint line (part type paint / primer / hardener)
+   in one row; gallons compared when both sides have GA/GAL (obsolete-by-description Macola paint included); SAP-only
+   hardeners and primer listed as "SAP 2-part system; Macola 1-part (DTM) paint".
+4. **No action needed (Macola leftovers)** (Info, own section at the end): Macola-only lines whose description says
+   obsolete, and placeholder groups whose description says EMPTY PHANTOM or NO SELECTION. The summary sentence counts
+   them separately ("…; 2 need no action (Macola leftovers); …").
+5. Quantity wording "from 3 to 4"; units only when they really differ (PC = EA, GA = GAL).
+6. A renumbered pair with a quantity difference whose SAP part is in several places says where ("inside …"), since
+   the difference may be a misplaced part rather than a count.
+Evidence lists every line of a combined row; a line with two numbers shows "Macola / SAP".

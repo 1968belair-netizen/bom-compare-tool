@@ -162,3 +162,97 @@ def test_group_from_original_load_is_not_flagged():
     assert {"300009966", "300009967", "300009968"} <= _found(_with_motor_fixing())
     assert order_issues.base_load_change({1: ("A", "07/01/2026", False), 2: ("B", "08/01/2026", False)}) == "A"
     assert order_issues.base_load_change({1: ("B", "08/01/2026", False)}) == ""
+
+
+# ---- combined rows (jacob's review of the first Corrections file, 2026-12-04), FAKE data
+
+_GRP = {"pur_or_mfg": "M", "stocked_fg": "N"}
+COMBINE_MACOLA = [
+    (1, "80100000", "GRP,SGHT GLS,C4", "", 1, "EA", _GRP),
+    (2, "80100100", "SGHT GLS,COMP,C4", "", 2, "EA", {}),
+    (2, "80100200", "O-RING,SGHT GLS,C4", "", 2, "EA", {}),
+    (2, "80100300", "SCR,HHC,M6X18", "", 6, "EA", {}),
+    (1, "80300011", "GSKT,FLAT REPLACES 803000-01", "", 7, "EA", {}),
+    (1, "80400000", "GRP,PNT,C4", "", 1, "EA", _GRP),
+    (2, "80400155", "REPLACED BY 804011-50-2K PNT,GRN,BITZER,DTM,55 GA DRUM", "", 0.085, "GA", {}),
+    (1, "80500002", "OBSOLETE LBL,BITZER,NEW", "", 1, "EA", {}),
+    (1, "80990000", "GRP,NO SELECTION, EMPTY PHANTOM FOR BOM USAGE", "", 1, "EA", _GRP),
+    (1, "80600000", "MOTOR", "", 1, "EA", {}),
+]
+
+
+def _combine_sap():
+    items = [
+        c.item(1, "0010", "80100000", "Sight glass set", phantom=True),
+        c.item(2, "0010", "80100100", "Sight glass", qty=1),
+        c.item(2, "0020", "80100200", "O-ring", qty=1),
+        c.item(2, "0030", "80100300", "Hexagon screw", qty=3),
+        c.item(1, "0020", "80300011", "Flat gasket", qty=3),
+        c.item(1, "0030", "80200000", "Gasket set valve pipe", qty=1),
+        c.item(2, "0010", "80300001", "Gasket flange", qty=4),
+        c.item(1, "0040", "80400044", "ALEXIT-top coat green", qty=0.295, uom="KG", phantom=True),
+        c.item(2, "0010", "500006996", "PNT,GRN,BITZER,DTM,50 GA DRUM", qty=0.04, uom="GAL"),
+        c.item(1, "0050", "80400046", "ALEXIT-hardener 455", qty=0.037, uom="KG", phantom=True),
+        c.item(1, "0060", "80400047", "SEEVENAX-primer 113-66", qty=0.394, uom="KG", phantom=True),
+        c.item(1, "0070", "80400048", "SEEVENAX-hardener 115-33", qty=0.031, uom="KG", phantom=True),
+        c.item(1, "0080", "80600000", "Motor"),
+    ]
+    return c.rows(rg.MATERIAL, rg.MATERIAL_DESC, items)
+
+
+def _combined(tmp_path):
+    sap, mac = _files(tmp_path, rows=_combine_sap(), tree=COMBINE_MACOLA)
+    res = run_full(RunOptions(sap_file=sap, macola_file=mac, model=rg.MODEL, out=tmp_path / "o",
+                              output="corrections"))
+    return res.corrections
+
+
+def test_replacement_pair_is_one_row(tmp_path):
+    corr = _combined(tmp_path)
+    row = {x.key: x for x in corr.rows}["REPL:80300011:80300001"]
+    assert row.severity == "Review" and row.clears == 2
+    assert "Part-number change, quantity matches (Macola 7 = SAP 3 × 80300011 + 4 × 80300001 in kit 80200000)" \
+        in row.what
+    assert "Replace 80300001 with 80300011 in 80200000, or accept the old number." in row.what
+    assert {e["Part number"] for e in row.lines} == {"80300011", "80300001"}
+
+
+def test_quantity_differences_in_one_group_are_one_row(tmp_path):
+    corr = _combined(tmp_path)
+    rows = [x for x in corr.rows if x.cause == corrections.GROUP_QTY]
+    assert len(rows) == 1 and rows[0].clears == 3
+    what = rows[0].what
+    assert "SAP group 80100000" in what and "Macola group 80100000" in what
+    assert "SAP group has half of Macola's quantities" in what and "missing in SAP, or one extra in Macola" in what
+    assert not any(x.key.startswith("QTY:801") for x in corr.rows)  # no separate quantity rows
+
+
+def test_paint_is_one_row_in_gallons(tmp_path):
+    corr = _combined(tmp_path)
+    paint = [x for x in corr.rows if x.cause == corrections.PAINT]
+    assert len(paint) == 1
+    p = paint[0]
+    assert "Macola 0.085 gal" in p.what and "SAP 0.0118 gal" in p.what and "500006996" in p.what
+    assert "SAP 2-part system; Macola 1-part DTM paint" in p.what
+    for num in ("80400046", "80400047", "80400048"):
+        assert num in p.what
+    assert not any("not on the BOM" in x.what for x in corr.rows)
+    listed = " ".join(e["Part number"] for e in p.lines)
+    for num in ("80400155", "500006996", "80400046", "80400047", "80400048"):
+        assert num in listed  # every paint line on the Evidence sheet
+
+
+def test_macola_leftovers_need_no_action(tmp_path):
+    corr = _combined(tmp_path)
+    assert {x.key for x in corr.no_action} == {"LEFTOVER:80500002", "LEFTOVER:80990000"}
+    assert all(x.severity == corrections.INFO for x in corr.no_action)
+    assert "2 need no action (Macola leftovers)" in corr.sentence
+    assert not corr.remaining  # everything else is explained
+    wb = load_workbook(sorted((tmp_path / "o").glob("*_CORRECTIONS_*.xlsx"))[0])
+    cells = [r[0] for r in wb["Corrections"].iter_rows(values_only=True)]
+    assert corrections.NO_ACTION_TITLE in cells
+
+
+def test_quantity_wording_drops_equivalent_units():
+    assert corrections._from_to(3, "PC", 4, "EA") == "from 3 to 4"
+    assert corrections._from_to(3, "KG", 4, "EA") == "from 3 KG to 4 EA"

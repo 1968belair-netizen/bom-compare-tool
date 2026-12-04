@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import __version__, findings, order_issues
+from . import __version__, findings, order_issues, parttypes
 from .compare import (CONVERTED_MATCH, INACTIVE_IN_MACOLA, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS,
                       UNIT_MISMATCH)
 from .normalize import match_key
@@ -51,13 +51,22 @@ OPEN = "Open"
 NO_LONGER_FOUND = "No longer found in this run."
 REMAINING_TITLE = "Remaining differences, one by one (review each)"
 
-# causes, in assignment order
+# causes; ORDER is the assignment order (jacob's a-h, plus paint, group quantities and Macola leftovers,
+# from his review of the first Corrections file, 2026-12-04)
 NO_RULE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, REMAINING = "abcdefgh"
+PAINT, GROUP_QTY, NO_ACTION = "p", "q", "n"
+ORDER = [NO_RULE, PAINT, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, GROUP_QTY, NO_ACTION, REMAINING]
 CAUSE_NAMES = {
-    NO_RULE: "Group without selection rule", EMPTIED: "Emptied phantom", KIT: "Kit", RENUMBERED: "Renumbered part",
-    PACKAGING: "Packaging", OBSOLETE: "Superseded / obsolete part", UNITS: "Unit problem",
+    NO_RULE: "Group without selection rule", PAINT: "Paint", EMPTIED: "Emptied phantom", KIT: "Kit",
+    RENUMBERED: "Renumbered part", PACKAGING: "Packaging", OBSOLETE: "Superseded / obsolete part",
+    UNITS: "Unit problem", GROUP_QTY: "Quantities of one group", NO_ACTION: "No action (Macola leftover)",
     REMAINING: "Individual difference",
 }
+NO_ACTION_TITLE = "No action needed (Macola leftovers)"
+INFO = "Info"
+COUNT_UNITS = {"EA", "PC", "PCS", "ST"}
+GALLON_UNITS = {"GA", "GAL", "GLL"}
+LEFTOVER_WORDS = ("EMPTY PHANTOM", "NO SELECTION")
 
 OUTPUT_CORRECTIONS = "corrections"  # "Corrections only" (form default)
 OUTPUT_BOTH = "both"  # "Corrections + details"
@@ -88,8 +97,9 @@ class Correction:
 
 @dataclass
 class Corrections:
-    corrections: list  # causes a-g, sorted, numbered first
+    corrections: list  # every cause except h and n, sorted, numbered first
     remaining: list  # cause h, numbered after the corrections
+    no_action: list  # cause n: Macola leftovers, severity Info, listed last
     gone: list  # answered corrections from the previous file that are not found any more
     total: int  # difference lines
     matched: int  # parts that match (Match + Converted match)
@@ -103,7 +113,7 @@ class Corrections:
 
     @property
     def rows(self) -> list:
-        return self.corrections + self.remaining + self.gone
+        return self.corrections + self.remaining + self.no_action + self.gone
 
 
 # ---------------------------------------------------------------- helpers
@@ -167,6 +177,23 @@ class _Sap:
         r = self.items.get(int(lid)) if lid is not None else None
         return _s(r.get("change_from")) if r else ""
 
+    def parent(self, lid):
+        """The parent line (a Series) of an SAP line, or None."""
+        try:
+            p = self.lines.loc[int(lid), "parent_line_id"]
+            return None if p is None or pd.isna(p) else self.lines.loc[int(p)]
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def top(self, lid):
+        """The level-1 line above an SAP line (the line itself at level 1)."""
+        cur = self.lines.loc[int(lid)]
+        while True:
+            par = self.parent(cur.name)
+            if par is None:
+                return cur
+            cur = par
+
     def path(self, lid) -> str:
         try:
             return _s(self.lines.loc[int(lid), "path"])
@@ -195,12 +222,40 @@ def _qty_text(r, side: str) -> str:
     return f"{_s(r.get(f'{side} qty'))} {_s(r.get(f'{side} unit'))}".strip() or "no quantity"
 
 
+def _same_unit(a, b) -> bool:
+    a, b = _s(a).upper(), _s(b).upper()
+    return a == b or {a, b} <= COUNT_UNITS or {a, b} <= GALLON_UNITS
+
+
+def _from_to(q_from, u_from, q_to, u_to) -> str:
+    """'from 3 to 4'; with the units only when they really differ (PC = EA)."""
+    if _same_unit(u_from, u_to):
+        return f"from {_s(q_from)} to {_s(q_to)}"
+    return f"from {_s(q_from)} {_s(u_from)} to {_s(q_to)} {_s(u_to)}"
+
+
+def _is_paint(r) -> bool:
+    return "paint" in _s(r.get("Part type")).lower() or _s(r.get("Category")) == "Paint"
+
+
+def _short_type(text: str) -> str:
+    return _s(text).split(" (")[0].split(" / ")[0].lower()
+
+
+def _both(r, what: str) -> str:
+    """Macola's and SAP's value, 'Macola / SAP' when they differ (e.g. a renumbered part)."""
+    m, s_ = _s(r.get(f"Macola {what}")), _s(r.get(f"SAP {what}"))
+    if what == "number" and m and s_ and match_key(m) == match_key(s_):
+        return m
+    return f"{m} / {s_}" if m and s_ and m != s_ else (m or s_)
+
+
 def _row_evidence(r, sap: _Sap) -> dict:
     sap_ids = _ids(r.get("SAP lines"))
     change = next((c for c in (sap.change(x) for x in sap_ids) if c), "")
     return {
-        "Part number": _s(r.get("Macola number")) or _s(r.get("SAP number")) or _s(r.get("Part")),
-        "Description": _s(r.get("Macola description")) or _s(r.get("SAP description")),
+        "Part number": _both(r, "number") or _s(r.get("Part")),
+        "Description": _both(r, "description"),
         "Macola qty": _num(r.get("Macola qty")) if _s(r.get("Macola qty")) else "",
         "Macola unit": _s(r.get("Macola unit")),
         "SAP qty": _num(r.get("SAP qty")) if _s(r.get("SAP qty")) else "",
@@ -296,6 +351,14 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
             c.why += f" {_explains(c)}"
             out.append(c)
 
+    # p. paint: one decision for all paint lines (jacob 2026-12-04)
+    paint = free_rows(_is_paint)
+    if paint:
+        c = _paint([rows[i] for i in paint], s)
+        for i in paint:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
+
     # b. emptied phantoms
     other_ids = order_issues.other_model_line_ids(run.other_model)
     pairs_by_sap: dict = {}
@@ -351,7 +414,33 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         if c.ids:
             out.append(c)
 
-    # d. renumbered parts
+    # d. renumbered parts. First replacement pairs: Macola has the new number, SAP the old one (and maybe
+    # some of the new), and SAP's quantities add up to Macola's (jacob 2026-12-04)
+    links: list = []  # (new key, [old keys], how)
+    for _, line in m_lines.iterrows() if not m_lines.empty else []:
+        note = parttypes.obsolete_note(line["description"])
+        for num in note.replaces:
+            links.append((str(line["part"]), parttypes.replacement_keys(num),
+                          f"Macola's description of {_s(line['part_original'])} says it replaces {num}"))
+        for num in note.replaced_by:
+            for k in parttypes.replacement_keys(num):
+                links.append((k, [str(line["part"])], f"Macola's description of {_s(line['part_original'])} says "
+                                                      f"it is replaced by {num}"))
+    if part_matches is not None and not part_matches.empty:
+        for _, pm in part_matches.iterrows():
+            if _s(pm.get("Method")).lower().startswith("cross") and _s(pm.get("Status")) == "Matched":
+                links.append((_s(pm.get("Macola part")), [_s(pm.get("SAP part"))], "you confirmed the match"))
+    for new, olds, how in links:
+        n_row = free_rows(lambda r: str(r["Part"]) == new and r["Status"] in (QTY_DIFFERS, MISSING_IN_SAP))
+        o_row = free_rows(lambda r: str(r["Part"]) in olds and r["Part"] != new and r["Status"] == MISSING_IN_MACOLA)
+        if not n_row or not o_row:
+            continue
+        c = _replacement_pair(rows[n_row[0]], rows[o_row[0]], how, s)
+        if c is None:
+            continue
+        take(c, ("L1", n_row[0]), _row_evidence(rows[n_row[0]], s))
+        take(c, ("L1", o_row[0]), _row_evidence(rows[o_row[0]], s))
+        out.append(c)
     if part_matches is not None and not part_matches.empty:
         for _, pm in part_matches.iterrows():
             method, status, conf = _s(pm.get("Method")), _s(pm.get("Status")), _s(pm.get("Confidence"))
@@ -411,6 +500,47 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         take(c, ("L1", i), _row_evidence(r, s))
         out.append(c)
 
+    # q. quantity differences under the same SAP group and the same Macola group: one row for the group
+    by_pair: dict = {}
+    m_by_id = m_lines.set_index(m_lines["line_id"].astype(int)) if not m_lines.empty else m_lines
+    for i in free_rows(lambda r: r["Status"] == QTY_DIFFERS):
+        r = rows[i]
+        m_par = {m_by_id.loc[x, "parent_line_id"] for x in _ids(r["Macola lines"]) if x in m_by_id.index}
+        s_par = {int(s.parent(x).name) if s.parent(x) is not None else None for x in _ids(r["SAP lines"])}
+        if len(m_par) != 1 or len(s_par) != 1 or None in s_par:
+            continue
+        mp = next(iter(m_par))
+        if mp is None or pd.isna(mp):
+            continue
+        by_pair.setdefault((int(mp), next(iter(s_par))), []).append(i)
+    for (mp, sp), idx in by_pair.items():
+        if len(idx) < 2:
+            continue
+        c = _group_quantities([rows[i] for i in idx], m_by_id.loc[mp], s.lines.loc[sp], s, run.vocab)
+        for i in idx:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
+
+    # n. Macola leftovers: obsolete by description, or placeholder groups (EMPTY PHANTOM / NO SELECTION)
+    no_action = []
+    for i in free_rows(lambda r: r["Status"] == MISSING_IN_SAP and not _s(r.get("SAP number"))):
+        r = rows[i]
+        desc = _s(r["Macola description"]).upper()
+        if any(w in desc for w in LEFTOVER_WORDS):
+            reason = "a placeholder group: its description says " + \
+                     " / ".join(w for w in LEFTOVER_WORDS if w in desc)
+        elif parttypes.obsolete_note(desc).obsolete:
+            reason = "its description says it is obsolete"
+        else:
+            continue
+        c = Correction(
+            NO_ACTION, f"LEFTOVER:{r['Part']}",
+            f"No action in SAP: Macola {_s(r['Macola number'])} '{_s(r['Macola description'])}' is a leftover "
+            f"on the Macola BOM ({reason}).",
+            "Macola still lists it, but it isn't a part SAP needs.", INFO)
+        take(c, ("L1", i), _row_evidence(r, s))
+        no_action.append(c)
+
     # h. everything left
     remaining = []
     for i in sorted(free_rows(lambda r: True), key=lambda i: (_s(rows[i]["Status"]), str(rows[i]["Part"]))):
@@ -419,19 +549,21 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         remaining.append(c)
 
     # every difference line explained exactly once
-    seen = [x for c in out + remaining for x in c.ids]
+    seen = [x for c in out + remaining + no_action for x in c.ids]
     if len(seen) != len(set(seen)) or set(seen) != universe or free:
         raise CorrectionsError(f"{len(universe)} difference lines, {len(set(seen))} explained, "
                                f"{len(seen) - len(set(seen))} twice, {len(free)} left over")
 
-    order = {c: n for n, c in enumerate("abcdefgh")}
+    order = {c: n for n, c in enumerate(ORDER)}
     out.sort(key=lambda c: (-c.clears, order[c.cause], c.key))
     sev = {"High": 0, "Review": 1}
     remaining.sort(key=lambda c: (sev.get(c.severity, 2), c.key))
-    for n, c in enumerate(out + remaining, start=1):
+    no_action.sort(key=lambda c: c.key)
+    listed = out + remaining + no_action
+    for n, c in enumerate(listed, start=1):
         c.number = n
-    gone = _read_back(out + remaining, previous)
-    for n, c in enumerate(gone, start=len(out) + len(remaining) + 1):
+    gone = _read_back(listed, previous)
+    for n, c in enumerate(gone, start=len(listed) + 1):
         c.number = n
 
     total = len(universe)
@@ -443,16 +575,20 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         ("Tool version", __version__),
         ("Validation", run.validation),
     ]
-    return Corrections(corrections=out, remaining=remaining, gone=gone, total=total, matched=matched,
-                       converted=converted, info=info, sentence=sentence(len(out), explained, total, matched))
+    n_none = sum(c.clears for c in no_action)
+    return Corrections(corrections=out, remaining=remaining, no_action=no_action, gone=gone, total=total,
+                       matched=matched, converted=converted, info=info,
+                       sentence=sentence(len(out), explained, total, matched, n_none))
 
 
-def sentence(n: int, explained: int, total: int, matched: int = 0) -> str:
+def sentence(n: int, explained: int, total: int, matched: int = 0, no_action: int = 0) -> str:
     if total == 0:
         return f"No differences: all {_plural(matched, 'part')} match."
-    left = total - explained
+    left = total - explained - no_action
     text = (f"{_plural(n, 'correction')} explain{'s' if n == 1 else ''} {explained} of "
             f"{_plural(total, 'difference')}")
+    if no_action:
+        text += f"; {no_action} need{'s' if no_action == 1 else ''} no action (Macola leftovers)"
     if left:
         return text + f"; {_plural(left, 'difference')} remain{'s' if left == 1 else ''} for review."
     return text + "; none remain."
@@ -499,6 +635,114 @@ def _no_rule(key: str, groups: list, s: _Sap) -> Correction:
     return Correction(NO_RULE, key, what, why, "High")
 
 
+def _paint(prs: list, s: _Sap) -> Correction:
+    """One row for all paint lines: gallons compared when both sides have them, 2-part vs 1-part system."""
+    mac = [r for r in prs if _s(r.get("Macola number"))]
+    sap = [r for r in prs if _s(r.get("SAP number"))]
+
+    def qty(r, side):
+        return f"{_s(r[side + ' qty'])} {_s(r[side + ' unit'])}".strip()
+
+    def gal(rs, side):
+        hits = [r for r in rs if _s(r[side + " unit"]).upper() in GALLON_UNITS and _num(r[side + " qty"]) is not None]
+        return sum(_num(r[side + " qty"]) for r in hits), hits
+
+    m_gal, m_hits = gal(mac, "Macola")
+    s_gal, s_hits = gal(sap, "SAP")
+    parts = []
+    if m_hits and s_hits:
+        parts.append(
+            f"Compared in gallons: Macola {m_gal:g} gal ("
+            + ", ".join(f"{_s(r['Macola number'])} '{_s(r['Macola description'])}'" for r in m_hits)
+            + f") vs SAP {s_gal:g} gal ("
+            + ", ".join(f"{_s(r['SAP number'])} '{_s(r['SAP description'])}'" for r in s_hits) + ").")
+    elif mac:
+        parts.append("Macola paint: " + "; ".join(f"{_s(r['Macola number'])} '{_s(r['Macola description'])}' "
+                                                   f"{qty(r, 'Macola')}" for r in mac) + ".")
+    hit_ids = {id(r) for r in s_hits}
+    others = [r for r in sap if id(r) not in hit_ids]
+
+    def sap_text(r):
+        ids = _ids(r.get("SAP lines"))
+        line = s.lines.loc[ids[0]] if ids and ids[0] in s.lines.index else None
+        empty = line is not None and bool(line["is_phantom"]) and not bool(line["has_children"])
+        return f"{_s(r['SAP number'])} '{_s(r['SAP description'])}' {qty(r, 'SAP')}" + \
+            (" (empty phantom)" if empty else "")
+    m_text = " ".join(_s(r["Macola description"]).upper() for r in mac)
+    s_text = " ".join(_s(r["SAP description"]).upper() for r in sap)
+    two_part = "HARDENER" in s_text and "HARDENER" not in m_text
+    if others:
+        lead = (f"SAP 2-part system; Macola 1-part{' DTM' if 'DTM' in m_text else ''} paint. SAP also has "
+                if two_part else "Other paint lines in SAP: ")
+        parts.append(lead + "; ".join(sap_text(r) for r in others) + ".")
+    items = sorted({s.where(x) for r in sap for x in _ids(r.get("SAP lines"))} - {""})
+    what = (f"{s.bom()}, paint (one decision for all paint lines): " + " ".join(parts)
+            + " Decide which paint system BITZER US uses, then set the paint lines and quantities"
+            + (f" ({', '.join(items)})" if items else "") + " to match.")
+    why = ("The paint is set up differently in the two systems, so its lines can't be compared one by one; "
+           "it is one decision, not several missing parts.")
+    return Correction(PAINT, "PAINT", what, why, "High")
+
+
+def _replacement_pair(n, o, how: str, s: _Sap):
+    """One row for a new number in Macola and the old number in SAP whose quantities add up; None if they don't."""
+    mq, sq_new, sq_old = _num(n["Macola qty"]), _num(n["SAP qty"]) or 0.0, _num(o["SAP qty"])
+    if mq is None or sq_old is None:
+        return None
+    if not _same_unit(n["Macola unit"], o["SAP unit"]) or (sq_new and not _same_unit(n["Macola unit"], n["SAP unit"])):
+        return None
+    if abs(mq - (sq_new + sq_old)) > 1e-6:
+        return None
+    new_num = _s(n["SAP number"]) or _s(n["Macola number"])
+    old_num = _s(o["SAP number"])
+    o_ids = _ids(o.get("SAP lines"))
+    parents = []
+    for x in o_ids:
+        par = s.parent(x)
+        if par is not None:
+            kind = "kit" if not bool(par["is_phantom"]) else "group"
+            text = f"{kind} {_s(par['part_original']) or _s(par['part'])}"
+            if text not in parents:
+                parents.append(text)
+    where_old = " and ".join(parents)
+    sums = (f"SAP {sq_new:g} × {new_num} + {sq_old:g} × {old_num}" if sq_new else f"SAP {sq_old:g} × {old_num}")
+    what = (f"{s.bom()}{' → ' + s.where(o_ids[0]) if o_ids else ''}: Part-number change, quantity matches "
+            f"(Macola {mq:g} = {sums}{' in ' + where_old if where_old else ''}). Replace {old_num} with {new_num}"
+            f"{' in ' + where_old.split(' ', 1)[1] if where_old else ''}, or accept the old number.")
+    why = f"The same part has a new number ({how}); SAP still uses the old number in places, and the total is the same."
+    return Correction(RENUMBERED, f"REPL:{n['Part']}:{o['Part']}", what, why, "Review")
+
+
+def _group_quantities(grs: list, m_group, s_group, s: _Sap, vocab) -> Correction:
+    """One row for quantity differences that all sit in the same SAP group and the same Macola group."""
+    ratios = []
+    items = []
+    for r in grs:
+        mq, sq = _num(r["Macola qty"]), _num(r["SAP qty"])
+        ratios.append(sq / mq if mq else None)
+        name = _short_type(r.get("Part type")) or _s(r["SAP description"]) or "part"
+        items.append(f"{name} {_s(r['SAP number']) or _s(r['Macola number'])} {_s(r['SAP qty'])} vs "
+                     f"{_s(r['Macola qty'])}")
+    s_num, s_desc = _s(s_group["part_original"]) or _s(s_group["part"]), _s(s_group["description"])
+    m_num, m_desc = _s(m_group["part_original"]) or _s(m_group["part"]), _s(m_group["description"])
+    kind = _short_type(vocab.part_type(s_desc) if vocab is not None else "") or "group"
+    same = ratios and None not in ratios and max(ratios) - min(ratios) < 1e-9
+    r0 = ratios[0] if same else None
+    if same and abs(r0 - 0.5) < 1e-9:
+        summary = f"SAP group has half of Macola's quantities: one {kind} set missing in SAP, or one extra in Macola."
+    elif same and abs(r0 - 2) < 1e-9:
+        summary = f"SAP group has twice Macola's quantities: one {kind} set extra in SAP, or one missing in Macola."
+    elif same:
+        summary = f"Every quantity in SAP is {r0:g} × Macola's: check the quantity of the group itself."
+    else:
+        summary = "Several quantities in this group differ: check the group as a whole."
+    what = (f"{s.bom()} → {s.where(s_group.name) or 'group'}: SAP group {s_num} '{s_desc}' vs Macola group {m_num} "
+            f"'{m_desc}': " + ", ".join(items) + " (SAP vs Macola). " + summary)
+    why = (f"These {len(grs)} parts sit in the same group in both systems and differ together, so it is one problem "
+           "with the group, not separate ones.")
+    return Correction(GROUP_QTY, f"GROUP-QTY:{s_group['part']}:{m_group['part']}", what, why, "High")
+
+
 def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
     m_num, s_num = _s(m["Macola number"]), _s(sp["SAP number"])
     mq, sq = _num(m["Macola qty"]), _num(sp["SAP qty"])
@@ -510,10 +754,22 @@ def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
         f"confirm SAP {s_num} is Macola {m_num} ('Cross-reference' sheet of the Details report)"
     if qty_differs:
         first += (f"; then {s.bom()} → {s.where(sap_ids[0]) if sap_ids else s_num}: change the quantity of {s_num} "
-                  f"from {sq:g} {su} to {mq:g} {mu}, or confirm SAP is right")
+                  f"{_from_to(f'{sq:g}', su, f'{mq:g}', mu)}, or confirm SAP is right")
     why = ("The same part has a different number in each system"
            + (" (you confirmed the match)" if confirmed else " (suggested: same description)")
            + (", and the quantities differ." if qty_differs else "."))
+    if qty_differs and len(sap_ids) > 1:
+        parents = sorted({_s(s.parent(x)["part_original"]) for x in sap_ids if s.parent(x) is not None})
+        tops = []
+        for x in sap_ids:
+            top = s.top(x)
+            text = f"{_s(top['part_original']) or _s(top['part'])} '{_s(top['description'])}'"
+            if text not in tops:
+                tops.append(text)
+        what_kind = "label" if "label" in _s(sp.get("Part type")).lower() else "part"
+        why += (f" SAP has it under {', '.join(parents) or 'the BOM'} in {len(sap_ids)} places (inside "
+                + " and inside ".join(tops) + f"), so the {sq:g} vs {mq:g} may be a misplaced {what_kind} rather "
+                "than a count.")
     return Correction(RENUMBERED, f"RENUM:{m['Part']}:{sp['Part']}", first + ".", why,
                       "High" if qty_differs else "Review")
 
@@ -564,9 +820,9 @@ def _remaining(r, s: _Sap) -> Correction:
     if status == QTY_DIFFERS:
         return Correction(
             REMAINING, f"QTY:{r['Part']}",
-            f"{s.bom()} → {where or s_num}: change the quantity of {s_num or m_num} '{desc}' from "
-            f"{_s(r['SAP qty'])} {_s(r['SAP unit'])} to {_s(r['Macola qty'])} {_s(r['Macola unit'])} per "
-            "compressor, or confirm SAP is right.",
+            f"{s.bom()} → {where or s_num}: change the quantity of {s_num or m_num} '{desc}' "
+            f"{_from_to(r['SAP qty'], r['SAP unit'], r['Macola qty'], r['Macola unit'])} per compressor, "
+            "or confirm SAP is right.",
             "The two systems have a different quantity of this part.", "High")
     return Correction(
         REMAINING, f"DIFF:{r['Part']}",
@@ -688,7 +944,7 @@ def write_workbook(corr: Corrections, path) -> Path:
         for cell in row:
             cell.border = rp.BOX
             cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 3, 7))
-        color = rp.SEVERITY_FILL.get(c.severity) if c.severity else None
+        color = (rp.BLUE if c.severity == INFO else rp.SEVERITY_FILL.get(c.severity)) if c.severity else None
         if color:
             row[COLUMNS.index("Severity")].fill = PatternFill("solid", fgColor=color)
         row[COLUMNS.index("Key")].font = Font(name=rp.FONT, size=10, color="808080")
@@ -706,6 +962,10 @@ def write_workbook(corr: Corrections, path) -> Path:
     if corr.remaining:
         section(REMAINING_TITLE)
         for c in corr.remaining:
+            put(c)
+    if corr.no_action:
+        section(NO_ACTION_TITLE)
+        for c in corr.no_action:
             put(c)
     if corr.gone:
         section("Answered earlier, not found in this run")
