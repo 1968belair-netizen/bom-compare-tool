@@ -77,7 +77,7 @@ class Layer2Result:
 
 def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
                unit_map: UnitMap | None = None, sap_all_lines: pd.DataFrame | None = None,
-               vocab: parttypes.Vocabulary | None = None) -> Layer2Result:
+               vocab: parttypes.Vocabulary | None = None, rejected: set | None = None) -> Layer2Result:
     """Confirmed matches -> group map -> mapping claims and suggestions.
 
     crossref: an overrides.Overrides (confirmed rows only are used), or a frame /
@@ -89,7 +89,7 @@ def run_layer2(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=N
     confirmed = match_parts(macola, sap, crossref=crossref, unit_map=unit_map)
     gres = match_groups_detailed(macola, sap, confirmed, unit_map, sap_all_lines=sap_all_lines)
     parts = match_parts(macola, sap, crossref=crossref, mapping=mapping,
-                        group_result=gres, unit_map=unit_map, vocab=vocab)
+                        group_result=gres, unit_map=unit_map, vocab=vocab, rejected=rejected)
     return Layer2Result(parts=parts, groups=gres.table, group_detail=gres,
                         findings=list(parts.attrs.get("findings", [])))
 
@@ -99,9 +99,12 @@ DIFFERENT_TYPE = "Different part type in the same position"
 
 def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=None,
                 group_result: GroupResult | None = None,
-                unit_map: UnitMap | None = None, vocab: parttypes.Vocabulary | None = None) -> pd.DataFrame:
-    """Part match table; findings (Different part type in the same position) in table.attrs['findings']."""
+                unit_map: UnitMap | None = None, vocab: parttypes.Vocabulary | None = None,
+                rejected: set | None = None) -> pd.DataFrame:
+    """Part match table; findings (Different part type in the same position) in table.attrs['findings'].
+    rejected: (Macola key, SAP key) pairs from the 'Rejected matches' sheet; never proposed or suggested."""
     unit_map = unit_map or UnitMap()
+    rejected = set(rejected or ())
     vocab = vocab or parttypes.default()
     findings: list = []
     m_info, s_info = _part_info(macola, unit_map), _part_info(sap, unit_map)
@@ -180,6 +183,8 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
             add(mk, sk, MAPPING, "", MAPPING_CONFLICT, f"{claim} But {sk} is already matched to {matched_s[sk]}.")
             m_left.discard(mk)
             continue
+        if (mk, sk) in rejected:
+            continue  # Jacob rejected this pair ('Rejected matches')
         if mk not in m_left or sk not in s_left:
             add(mk, sk, MAPPING, "", MAPPING_CONFLICT, f"{claim} One of the parts is already claimed.")
             continue
@@ -206,6 +211,8 @@ def match_parts(macola: pd.DataFrame, sap: pd.DataFrame, crossref=None, mapping=
             ss = [p for p in s_left if i in pair_of_s.get(p, ())]
             for mk in ms:
                 for sk in ss:
+                    if (mk, sk) in rejected:
+                        continue
                     score = _suggest_score(m_info[mk], s_info[sk], unit_map, vocab)
                     if score:
                         cands.append((-score[0], mk, sk, score[1], score[2], mkeys, skeys))

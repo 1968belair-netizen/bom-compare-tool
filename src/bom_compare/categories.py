@@ -8,7 +8,7 @@ PACKAGING = "Packaging"
 # Boxes, skids, bags and packaging / shipping labels (jacob, 2026-12-03). Product labels, terminal boxes
 # and gaskets for boxes are not packaging (laptop rerun 2026-12-03: 372145-01 gaskets, 378017-01 label).
 _PACKAGING_WORDS = re.compile(r"PACKAG|PCKG|\bPKG\b|CRATE|PALLET|CARTON|\bSKIDS?\b|\bBAGS?\b")
-_SHIPPING_LABEL = re.compile(r"SHIP|PACKAG|PCKG|\bPKG\b|CARTON|CRATE|PALLET|\bSKID")
+_SHIPPING_LABEL = re.compile(r"SHIP|PACKAG|PCKG|\bPKG\b|CARTON|CRATE|PALLET|\bSKID|\bFIELD\b")  # + field labels (2026-12-04)
 
 # First matching rule wins. Keywords are matched against the upper-cased description.
 CATEGORY_RULES = [
@@ -25,7 +25,7 @@ def categorize(description: str, part_type: str = "") -> str:
     text = (description or "").upper()
     if part_type == PACKAGING:
         return PACKAGING
-    if part_type.startswith("Label"):
+    if part_type.startswith("Label") or (not part_type and "LABEL" in text):
         return PACKAGING if _SHIPPING_LABEL.search(text) else "Label"
     if part_type in ("Terminal box", "Terminal / lug", "Cable", "Electrical kit", "Connector / bridge"):
         return "Electrical"

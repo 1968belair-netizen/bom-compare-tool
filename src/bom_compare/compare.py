@@ -72,6 +72,7 @@ LAYER1_COLUMNS = [
     "SAP qty in Macola unit",
     "Difference",
     "Note",
+    "Reason (Jacob)",  # editable on 'Parts compared' for obsolete-part findings, read back next run
     "Macola paths",
     "SAP paths",
     "Macola lines",

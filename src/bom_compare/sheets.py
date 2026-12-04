@@ -91,8 +91,10 @@ SHEET_LABELS = {
     "Anomalies": {"Type": "Finding"},
     # Edited by the user and read back: keep the short headers people already type against.
     "Cross-reference": {}, "Overrides": {}, "Unit map": {}, "Part types": {}, "Abbreviations": {},
+    "US-specific parts": {}, "Rejected matches": {},
 }
-EDITABLE = {"Cross-reference", "Overrides", "Unit map", "Part types", "Abbreviations"}
+EDITABLE = {"Cross-reference", "Overrides", "Unit map", "Part types", "Abbreviations", "US-specific parts",
+            "Rejected matches"}
 
 
 def label(sheet: str, column: str) -> str:

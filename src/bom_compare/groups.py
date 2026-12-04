@@ -110,6 +110,9 @@ EMPTY_PHYSICAL = "Empty phantom on a physical part"
 EMPTY_ASSEMBLY = "Empty housing / assembly phantom"
 EMPTY_OTHER = "Empty phantom, not classified"
 HIGH = "High"
+# jacob's hand check 2026-12-04: an empty SAP piston phantom means no piston, rod or wrist pin for the model
+PISTON_NOTE = ("A complete piston phantom would normally hold the piston, the connecting rod and the "
+               "wrist (piston) pin.")
 EMPTY_SEVERITY = {EMPTY_PHYSICAL: HIGH, EMPTY_ASSEMBLY: REVIEW, EMPTY_OTHER: REVIEW}
 HOUSING_WORDS = ("HOUSING", "HSG")
 PHYSICAL_WORDS = (
@@ -260,7 +263,8 @@ def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                     "detail": (f"Phantom wraps a physical part with the same description but has no "
                                f"components: that part is missing for this model. Phantom path {r['path']}. "
                                f"Physical twin on the order: {wrapped}. Check whether the twin belongs to "
-                               f"this model or to another model's group."),
+                               f"this model or to another model's group."
+                               + (f" {PISTON_NOTE}" if "PISTON" in str(r["description"]).upper() else "")),
                 })
                 continue
             detail = {
@@ -269,6 +273,8 @@ def group_anomalies(macola_lines: pd.DataFrame, sap_lines: pd.DataFrame,
                 EMPTY_ASSEMBLY: "Housing / assembly phantom with no components (BOM selection?).",
                 EMPTY_OTHER: "Phantom with no components; description fits neither list, please classify.",
             }[kind]
+            if "PISTON" in str(r["description"]).upper():
+                detail += f" {PISTON_NOTE}"
             out.append({
                 "source": r["source"], "type": kind, "severity": EMPTY_SEVERITY[kind],
                 "part": r["part"], "description": r["description"], "line_id": int(r["line_id"]),

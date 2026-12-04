@@ -24,7 +24,8 @@ import pandas as pd
 from . import order_issues
 from .macola_loader import load_macola_frame
 from . import parttypes
-from .report import (ABBREVIATIONS, CROSSREF, OVERRIDES, PART_TYPES, RUN_INFO, UNIT_MAP, ComparisonRun, detect_other_model, run_comparison,
+from .report import (ABBREVIATIONS, CROSSREF, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
+                     ComparisonRun, detect_other_model, rejected_frame, rejected_pairs, run_comparison,
                      write_workbook)
 from .sap_loader import load_sap_file
 from .sheets import read_report_sheets
@@ -115,8 +116,9 @@ def run_full(opts: RunOptions) -> RunResult:
     if equivalences:
         extra_info.append(("Model equivalences used", "; ".join(f"{a} = {b}" for a, b in equivalences)))
     vocab = parttypes.from_frames(previous_sheets.get(PART_TYPES), previous_sheets.get(ABBREVIATIONS))
+    rejected = rejected_pairs(rejected_frame(previous_sheets.get(REJECTED)))
     l2 = _layer2(macola, sap, Path(opts.previous_report) if opts.previous_report else None, unit_map,
-                 equivalences, vocab)
+                 equivalences, vocab, rejected)
     extra_info += l2.notes
     result = run_comparison(
         macola, sap, unit_map, as_of=as_of, part_matches=l2.part_matches, group_map=l2.group_map,
@@ -154,8 +156,8 @@ def read_previous_sheets(path: Path) -> dict:
     """The user-edited sheets of an earlier report (and Run info, for its Model equivalences), as text frames.
     Missing sheets are skipped."""
     try:
-        return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES, RUN_INFO, PART_TYPES, ABBREVIATIONS),
-                                  as_text=True)
+        return read_report_sheets(path, (UNIT_MAP, CROSSREF, OVERRIDES, RUN_INFO, PART_TYPES, ABBREVIATIONS,
+                                         US_SPECIFIC, REJECTED, PARTS), as_text=True)
     except Exception as e:  # noqa: BLE001 - shown to the user
         raise PipelineError(f"Can't read the previous report {path.name}: {e}") from e
 
@@ -255,7 +257,7 @@ def _has_rows(obj, attr: str) -> bool:
     return frame is not None and not frame.empty
 
 
-def _layer2(macola, sap, previous_report, unit_map, equivalences=(), vocab=None) -> Layer2Out:
+def _layer2(macola, sap, previous_report, unit_map, equivalences=(), vocab=None, rejected=None) -> Layer2Out:
     """Layer 2 when built in (overrides -> part matching -> group map -> anomalies); empty otherwise."""
     ov_mod, matching, groups = _optional("overrides"), _optional("matching"), _optional("groups")
     out = Layer2Out(notes=[])
@@ -277,7 +279,7 @@ def _layer2(macola, sap, previous_report, unit_map, equivalences=(), vocab=None)
     if hasattr(matching, "run_layer2"):
         res = _call(matching.run_layer2, macola.lines, sap_l2,
                     crossref=ov if _has_rows(ov, "crossref") else None, unit_map=unit_map, sap_all_lines=sap.lines,
-                    vocab=vocab)
+                    vocab=vocab, rejected=rejected)
         out.part_matches, out.group_map = res.parts, res.groups
         layer2_findings = list(getattr(res, "findings", None) or [])
     else:

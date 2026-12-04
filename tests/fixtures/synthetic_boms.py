@@ -106,7 +106,7 @@ _SAP_ROWS = [
     # jacob 2026-12-03 review cases:
     # empty phantom standing in for Macola's nameplate 70000210 -> one row "In SAP only as an empty phantom"
     ("000000000070800600", "Name plate", "1", "PC", "X", " 1", " 8", "0150"),
-    # SAP still uses 70000185, which Macola replaced by 70000186 (description) -> "SAP uses a superseded part"
+    # SAP still uses 70000185, which Macola replaced by 70000186 (description) -> "SAP uses a part obsolete in Macola"
     ("000000000070000185", "Gasket valve plate", "1", "PC", "", "", "", "0160"),
     # SAP has the replacement 70000162 named in Macola 70000161's description -> counted as a match
     ("000000000070000162", "Paint green DTM", "0.085", "GAL", "", "", "", "0170"),
@@ -250,6 +250,8 @@ def macola_query_result(as_of: _dt.date = AS_OF) -> pd.DataFrame:
     return frame
 
 
+EXPECTED_PACKAGING = {"70000190": "Missing in SAP", "70000192": "Missing in SAP"}
+
 # Expected Layer 1 status per part, used by the tests.
 EXPECTED_STATUS = {
     "70000101": "Match", "70000121": "Match", "70000122": "Match", "70000123": "Match",
@@ -257,13 +259,15 @@ EXPECTED_STATUS = {
     "70000140": "Converted match", "70000155": "Converted match",
     "70000150": "Unit mismatch – review",
     "70000170": "Qty differs",
-    "70000195": "Inactive in Macola",
+    # ended 2026-06-01; 70000196 starts that day on the same parent: case A (hand check 2026-12-04)
+    "70000195": "SAP uses a part obsolete in Macola",
     "70000103": "Missing in SAP", "70000104": "Missing in SAP", "70000105": "Missing in SAP",
     "70000106": "Missing in SAP", "70000111": "Missing in SAP", "70000112": "Missing in SAP",
-    "70000190": "Missing in SAP", "70000196": "Missing in SAP", "70000192": "Missing in SAP",
+    "70000196": "Replacement not in SAP (SAP uses the old part)",
+    # packaging (70000190 box, 70000192 shipping label) is on 'Packaging (separate review)': EXPECTED_PACKAGING
     # jacob 2026-12-03 review: SAP has 70000162, the replacement named in 70000161's description (GA vs GAL)
     "70000161": "Converted match",
-    "70000185": "SAP uses a superseded part", "70000186": "Replacement not in SAP (SAP uses the old part)",
+    "70000185": "SAP uses a part obsolete in Macola", "70000186": "Replacement not in SAP (SAP uses the old part)",
     "70000210": "In SAP only as an empty phantom",  # joined with SAP's empty phantom 70800600 'Name plate'
     "70000102": "Missing in Macola", "70000107": "Missing in Macola", "70000110": "Missing in Macola",
     "70800200": "Missing in Macola",

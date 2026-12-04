@@ -277,13 +277,26 @@ _STOP = {"for", "with", "w", "and", "of", "the", "in", "on", "to", "by", "x", "m
          "compl", "f", "gr", "acc"}
 
 
+def _upgrade_seed_rows(ab: pd.DataFrame) -> pd.DataFrame:
+    """Unchanged old seed rows -> the current seed rows (edited rows stay as written)."""
+    from .seeds import ABBREVIATION_UPGRADES
+    rows, changed = [], False
+    for r in ab[ABBREVIATION_COLUMNS].itertuples(index=False):
+        key = tuple(str(x or "").strip() for x in r)
+        changed |= key in ABBREVIATION_UPGRADES
+        rows += ABBREVIATION_UPGRADES.get(key, [tuple(r)])
+    if not changed or any(c not in ABBREVIATION_COLUMNS for c in ab.columns):
+        return ab  # nothing to upgrade (or extra columns to keep as they are)
+    return pd.DataFrame(rows, columns=ABBREVIATION_COLUMNS)
+
+
 def from_frames(part_types: pd.DataFrame | None = None, abbreviations: pd.DataFrame | None = None) -> Vocabulary:
     """Vocabulary from the two sheets (seeds where a sheet is missing or empty)."""
     seed = seed_frames()
     pt = part_types if part_types is not None and not part_types.empty else seed[PART_TYPES]
     ab = abbreviations if abbreviations is not None and not abbreviations.empty else seed[ABBREVIATIONS]
     pt = _with_columns(pt, PART_TYPE_COLUMNS)
-    ab = _with_columns(ab, ABBREVIATION_COLUMNS)
+    ab = _upgrade_seed_rows(_with_columns(ab, ABBREVIATION_COLUMNS))
     v = Vocabulary(frames={PART_TYPES: pt, ABBREVIATIONS: ab})
     known: set = set(_STOP)
     for r in pt.itertuples(index=False):

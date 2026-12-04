@@ -378,6 +378,7 @@ def _row_label(data_row) -> str:
 ALL_LINES_SHEET = "All lines"
 LAYER1_SHEETS = ("Parts compared", "Side by side")  # first one with a "Macola lines" column
 INACTIVE_SHEET = "Inactive in Macola"
+PACKAGING_SHEET = "Packaging (separate review)"
 
 
 def read_sheet(path, name: str) -> pd.DataFrame | None:
@@ -408,6 +409,9 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
     if layer1 is None:
         res.add("Layer 1 sheet", False, f"none of {LAYER1_SHEETS} found")
         return res
+    packaging = read_sheet(path, PACKAGING_SHEET)  # packaging rows moved out of 'Parts compared' (2026-12-04)
+    if packaging is not None and "Macola lines" in packaging and not packaging.empty:
+        layer1 = pd.concat([layer1, packaging], ignore_index=True)
     inactive_sheet = read_sheet(path, INACTIVE_SHEET)
 
     problems = []

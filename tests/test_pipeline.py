@@ -233,12 +233,12 @@ def test_main_findings_on_summary(files, tmp_path):
     assert col_a.index("Main findings") < col_a.index("Run")
     from bom_compare.report import main_findings
     found = {label: (sev, n) for label, sev, n, _ in main_findings(res.run)}
-    assert found["Packaging not on SAP order: 2"] == ("High", 2)
+    assert found["Packaging lines for separate review: 2"] == ("Review", 2)
     assert found["Kits: Macola group = one SAP kit (contents not in export)"] == ("Review", 5)
     assert found["Empty phantoms on physical parts"][1] == 1
-    assert found["Superseded parts used in SAP (inactive or obsolete by description in Macola)"][1] == 2
+    assert found["SAP uses a part obsolete in Macola"] == ("High", 2)
     assert found["Old and replacement part both on the Macola BOM"][1] == 1
-    assert "Packaging not on SAP order: 2" in col_a
+    assert "Packaging lines for separate review: 2" in col_a
 
 
 def test_part_types_sheet_read_back(files, tmp_path):

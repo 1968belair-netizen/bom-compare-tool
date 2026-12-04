@@ -48,6 +48,7 @@ from .compare import (
     layer1_leaf_ids,
 )
 from . import findings, order_issues, parttypes, sheets
+from .categories import PACKAGING
 from .normalize import match_key, normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
 
@@ -68,14 +69,38 @@ UNIT_MAP = "Unit map"
 PART_TYPES = parttypes.PART_TYPES
 ABBREVIATIONS = parttypes.ABBREVIATIONS
 RUN_INFO = "Run info"
+PACKAGING_SHEET = "Packaging (separate review)"
+US_SPECIFIC = findings.US_SPECIFIC
+REJECTED = "Rejected matches"
+REJECTED_COLUMNS = ["Macola part", "SAP part", "Reason"]
+REJECTED_SEED = [  # jacob's hand check, 2026-12-03
+    ("36200101", "36201003", "Different parts: Macola strainer vs SAP suction gas filter (Jacob)"),
+    ("36111408", "36611421", "Different parts: pressure relief valve vs sealing screw"),
+]
+# Hand-check items still open, per Macola model (jacob, 2026-12-04); listed on Run info.
+OPEN_HAND_CHECK = {
+    "4HTE152NU0K": [
+        "M10x30 screw counts: SHC 380306-32 2 vs 14; HHC 380156-06 28 vs 30.",
+        "Is Macola PLT,INSUL the same as SAP 'Insulating foil without any text' 37590405 (likely yes)?",
+        "Meaning of OCR (PIPE,OCR) and T/P/N (skid).",
+        "Boss to confirm: pistons 302700-43 and rods 302114-51 (4 each), wrist pin, paint quantity "
+        "(Macola 0.085 gal vs SAP 1 GAL under a 0.328 KG top-coat phantom).",
+        "Strainer 36200101: its Macola description names other models (2T.2N); is it the right strainer "
+        "for this model?",
+    ],
+}
 
 SHEET_ORDER = [SUMMARY, SIDE_BY_SIDE, PARTS, DISCREPANCIES, GROUP_MAP, UNMATCHED, ANOMALIES,
                INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, PART_TYPES, ABBREVIATIONS, RUN_INFO]
+SHEET_ORDER[SHEET_ORDER.index(DISCREPANCIES) + 1:SHEET_ORDER.index(DISCREPANCIES) + 1] = [PACKAGING_SHEET]
+SHEET_ORDER[SHEET_ORDER.index(ABBREVIATIONS) + 1:SHEET_ORDER.index(ABBREVIATIONS) + 1] = [US_SPECIFIC, REJECTED]
 
 SHEET_GUIDE = [
     (SIDE_BY_SIDE, "Both BOMs as trees: Macola left, SAP right, matched parts on the same row."),
     (PARTS, "Every part, flattened through groups and subassemblies, quantity per one model."),
     (DISCREPANCIES, "The rows of 'Parts compared' that are not a plain Match."),
+    (PACKAGING_SHEET, "Packaging (boxes, skids, bags, shipping / field labels), kept out of the main comparison. "
+                      "SAP likely keeps packaging on separate BOMs (structure not yet confirmed): Review."),
     (GROUP_MAP, "Groups (phantoms) matched by their contents. Grouping differences are 'Review'."),
     (UNMATCHED, "Parts found on one side only, with suggested matches to confirm."),
     (ANOMALIES, "Data problems in either BOM: empty phantoms, qty 0, duplicates, repeated groups ..."),
@@ -88,6 +113,10 @@ SHEET_GUIDE = [
                  "as 'previous report'."),
     (ABBREVIATIONS, "Abbreviations written out before descriptions are compared (matching only). Edit, then "
                     "use this report as 'previous report'."),
+    (US_SPECIFIC, "Parts BITZER US uses instead of the German part (part number, note). Only parts on this list "
+                  "make an obsolete-part finding say 'US-specific'. Edit, then use this report as 'previous report'."),
+    (REJECTED, "Macola / SAP pairs that are different parts: never suggested or paired again. Edit, then use "
+               "this report as 'previous report'."),
     (RUN_INFO, "Inputs, settings, line checks and warnings for this run."),
 ]
 
@@ -169,7 +198,8 @@ STATUS_FILL = {
     GROUP_ONLY_SAP: ORANGE,
     EXTRA_LINE: YELLOW,
     findings.EMPTY_PAIR: RED,
-    findings.SAP_SUPERSEDED: RED,
+    findings.SAP_OBSOLETE: RED,
+    findings.SAP_DROPPED: ORANGE,
     findings.KIT_CONTENTS: ORANGE,
     findings.SAP_KIT: ORANGE,
     findings.REPLACEMENT_NOT_IN_SAP: ORANGE,
@@ -195,7 +225,10 @@ STATUS_MEANING = {
     MISSING_IN_MACOLA: "In SAP only.",
     INACTIVE_IN_MACOLA: "In SAP, but inactive or out of date in Macola.",
     findings.EMPTY_PAIR: "SAP has the part only as a phantom with no components; Macola has the part.",
-    findings.SAP_SUPERSEDED: "SAP uses a part Macola replaced (by its description).",
+    findings.SAP_OBSOLETE: "SAP uses a part that's obsolete in Macola; Macola uses its replacement. Verify which "
+                           "part BITZER US should use.",
+    findings.SAP_DROPPED: "SAP carries a part Macola dropped (no replacement on the Macola BOM). Verify whether "
+                          "it's still needed.",
     findings.KIT_CONTENTS: "Part of a Macola group that SAP has as one kit; the kit's contents aren't in the export.",
     findings.SAP_KIT: "SAP kit that Macola has as a group (its parts: 'Inside SAP kit').",
     findings.REPLACEMENT_NOT_IN_SAP: "Macola's replacement part; SAP still uses the old part.",
@@ -231,6 +264,9 @@ class ComparisonRun:
     vocab: parttypes.Vocabulary = field(default_factory=parttypes.default)
     kits: list = field(default_factory=list)  # (Macola group, SAP kit, parts inside)
     model_equivalences: list = field(default_factory=list)  # (model on the SAP order, same model as)
+    packaging: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=LAYER1_COLUMNS))
+    us_specific: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=findings.US_SPECIFIC_COLUMNS))
+    rejected: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=REJECTED_COLUMNS))
 
     @property
     def other_model_line_count(self) -> int:
@@ -612,6 +648,34 @@ def _editable(previous: pd.DataFrame | None, columns: list) -> pd.DataFrame:
     return prev[keep].reset_index(drop=True)
 
 
+def us_specific_frame(previous: pd.DataFrame | None) -> pd.DataFrame:
+    if previous is None:
+        return pd.DataFrame(findings.US_SPECIFIC_SEED, columns=findings.US_SPECIFIC_COLUMNS)
+    return _editable(previous, findings.US_SPECIFIC_COLUMNS)
+
+
+def rejected_frame(previous: pd.DataFrame | None) -> pd.DataFrame:
+    if previous is None:
+        return pd.DataFrame(REJECTED_SEED, columns=REJECTED_COLUMNS)
+    return _editable(previous, REJECTED_COLUMNS)
+
+
+def rejected_pairs(frame: pd.DataFrame | None) -> set:
+    """(Macola key, SAP key) pairs from a 'Rejected matches' frame."""
+    if frame is None or frame.empty:
+        return set()
+    return {(match_key(m), match_key(s)) for m, s in zip(frame.get("Macola part", []), frame.get("SAP part", []))
+            if str(m or "").strip() and str(s or "").strip()}
+
+
+def reasons_from(previous_parts: pd.DataFrame | None) -> dict:
+    """Part (matching key) -> 'Reason (Jacob)' from the previous report's 'Parts compared'."""
+    if previous_parts is None or previous_parts.empty or findings.REASON not in previous_parts:
+        return {}
+    return {match_key(p): str(r).strip() for p, r in zip(previous_parts["Part"], previous_parts[findings.REASON])
+            if str(r or "").strip() and str(p or "").strip()}
+
+
 # ---------------------------------------------------------------- run
 
 def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
@@ -640,9 +704,19 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map, vocab).table,
                                       unit_changes)
     ov_frame = overrides if overrides is not None else previous_sheets.get(OVERRIDES)
+    us_frame = us_specific_frame(previous_sheets.get(US_SPECIFIC))
+    rej_frame = rejected_frame(previous_sheets.get(REJECTED))
+    us_parts = {match_key(n): str(n) for n in us_frame["Part number"] if str(n or "").strip()}
     refined = findings.refine_layer1(layer1_table, macola.lines, sap_compared, group_map, vocab, unit_map,
-                                     compare_old=_compare_old(ov_frame))
-    layer1_table = refined.table
+                                     compare_old=_compare_old(ov_frame), us_parts=us_parts,
+                                     reasons=reasons_from(previous_sheets.get(PARTS)),
+                                     rejected=rejected_pairs(rej_frame))
+    full_layer1 = refined.table
+    # jacob 2026-12-04: packaging is reviewed on its own sheet, out of the main comparison and the High totals
+    is_pkg = full_layer1["Category"] == PACKAGING
+    packaging = full_layer1[is_pkg].copy().reset_index(drop=True)
+    packaging.loc[packaging["Status"] != MATCH, "Severity"] = "Review"
+    layer1_table = full_layer1[~is_pkg].reset_index(drop=True)
     disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
 
     anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True), other_ids)
@@ -659,14 +733,14 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
 
     m_inactive = inactive_line_ids(macola.lines)
     all_lines = _all_lines(macola.lines, sap.lines, m_inactive, other_model, vocab)
-    tree = build_side_by_side(macola.lines, sap.lines, layer1_table, part_matches, m_inactive, group_map,
+    tree = build_side_by_side(macola.lines, sap.lines, pd.concat([layer1_table, packaging]), part_matches, m_inactive, group_map,
                               other_model=other_model)
     inactive = _inactive_table(macola.lines, sap_compared, m_inactive)
     unmatched = _unmatched(layer1_table, macola.lines, sap.lines, part_matches)
     unknown = vocab.unknown_words(pd.concat([macola.lines, sap_compared])["description"])
     gm = group_map if group_map is not None else pd.DataFrame(columns=GROUP_MAP_COLUMNS)
 
-    checks = check_no_drops(macola, sap, all_lines, layer1_table, tree=tree, inactive=inactive,
+    checks = check_no_drops(macola, sap, all_lines, pd.concat([layer1_table, packaging]), tree=tree, inactive=inactive,
                             sap_not_compared=other_ids)
 
     model = getattr(macola, "model", "") or ""
@@ -686,6 +760,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     for status in [MATCH, CONVERTED_MATCH, UNIT_MISMATCH, QTY_DIFFERS, MISSING_IN_SAP, MISSING_IN_MACOLA,
                    INACTIVE_IN_MACOLA]:
         info.append((f"  {status}", int((layer1_table["Status"] == status).sum())))
+    info.append(("Packaging lines for separate review", len(packaging)))
     info.append(("Anomalies", len(anom)))
     info.append(("Inactive Macola lines (not compared)", len(inactive)))
     info.append((f"{order_issues.OTHER_MODEL}s", len(other_model)))
@@ -703,6 +778,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                   else NOT_VALIDATED)
     info.append(("Words not in 'Part types' / 'Abbreviations'",
                  ", ".join(f"{w} ({n})" for w, n in unknown.most_common(40)) or "none"))
+    for item in OPEN_HAND_CHECK.get(match_key(model).upper(), []):
+        info.append(("Open hand-check items", item))
     info.append(("Validation gate", validation))
 
     run = ComparisonRun(
@@ -714,6 +791,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
         validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
         model_equivalences=list(model_equivalences), vocab=vocab, kits=refined.kits,
+        packaging=packaging, us_specific=us_frame, rejected=rej_frame,
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     return run
@@ -880,7 +958,10 @@ def write_workbook(run: ComparisonRun, path) -> Path:
         moved = (f" {run.other_model_line_count} SAP line(s) of {len(run.other_model)} other-model phantom(s) "
                  f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
                  "they belong to another model on the SAP order, not to this BOM.")
+    _reason_choices(wb[PARTS], LAYER1_COLUMNS)
     _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, guide[DISCREPANCIES] + moved, status_col="Status")
+    _table(wb, PACKAGING_SHEET, run.packaging, LAYER1_COLUMNS, guide[PACKAGING_SHEET], status_col="Status",
+           empty_note="No packaging lines.")
     _table(wb, GROUP_MAP, run.group_map, list(run.group_map.columns) or GROUP_MAP_COLUMNS, guide[GROUP_MAP],
            status_col="Status" if "Status" in run.group_map.columns else None,
            empty_note=None if run.layer2_built else "Layer 2 (group matching) did not run.")
@@ -897,6 +978,8 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     for name in (PART_TYPES, ABBREVIATIONS):
         frame = run.vocab.frames.get(name, pd.DataFrame())
         _table(wb, name, frame, list(frame.columns), guide[name])
+    _table(wb, US_SPECIFIC, run.us_specific, list(run.us_specific.columns), guide[US_SPECIFIC])
+    _table(wb, REJECTED, run.rejected, list(run.rejected.columns), guide[REJECTED])
     _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"], guide[RUN_INFO])
     _model_equivalences(wb[RUN_INFO], run.model_equivalences)
 
@@ -1051,6 +1134,18 @@ def _table(wb, title: str, frame: pd.DataFrame, columns: list, description: str,
     ws.print_title_rows = f"{h}:{h}"
 
 
+def _reason_choices(ws, columns: list) -> None:
+    """Drop-down on 'Reason (Jacob)' (free text still allowed) for the obsolete-part findings."""
+    from openpyxl.worksheet.datavalidation import DataValidation
+    if findings.REASON not in columns:
+        return
+    col = get_column_letter(columns.index(findings.REASON) + 1)
+    dv = DataValidation(type="list", formula1='"' + ",".join(findings.REASON_CHOICES) + '"', allow_blank=True,
+                        showErrorMessage=False)
+    ws.add_data_validation(dv)
+    dv.add(f"{col}{sheets.HEADER_ROW + 1}:{col}{max(ws.max_row, sheets.HEADER_ROW + 1) + 200}")
+
+
 def _formats(ws, columns: list, first_row: int) -> None:
     for i, name in enumerate(columns, start=1):
         if name in TEXT_COLUMNS:
@@ -1163,8 +1258,9 @@ def main_findings(run: ComparisonRun) -> list:
         return (f"; {n} of these {of} paired on 'Parts compared' with a Macola part "
                 f"(one row each, status '{findings.EMPTY_PAIR}')")
     kits = rows(st == findings.KIT_CONTENTS)
-    packaging = rows((st == MISSING_IN_SAP) & (l1["Category"] == "Packaging")) if not l1.empty else l1
-    superseded = rows(st.isin([INACTIVE_IN_MACOLA, findings.SAP_SUPERSEDED]))
+    packaging = run.packaging
+    packaging = packaging[packaging["Status"] != MATCH] if not packaging.empty else packaging
+    obs_a, obs_b = rows(st == findings.SAP_OBSOLETE), rows(st.isin([findings.SAP_DROPPED, INACTIVE_IN_MACOLA]))
     old_and_new = anoms(findings.OLD_AND_REPLACEMENT)
     diff_type = anoms(DIFFERENT_TYPE)
     qty = rows(st == QTY_DIFFERS)
@@ -1189,9 +1285,12 @@ def main_findings(run: ComparisonRun) -> list:
         ("Empty phantoms on physical parts", "High", len(physical),
          parts(physical) + paired(pairs_physical, len(physical))),
         ("Kits: Macola group = one SAP kit (contents not in export)", "Review", len(kits), kit_text),
-        (f"Packaging not on SAP order: {len(packaging)}", "High", len(packaging), nums(packaging)),
-        ("Superseded parts used in SAP (inactive or obsolete by description in Macola)", "High",
-         len(superseded), nums(superseded)),
+        (f"Packaging lines for separate review: {len(packaging)}", "Review", len(packaging), nums(packaging)),
+        (findings.OBSOLETE_THEME, "High" if len(obs_a) else "Review", len(obs_a) + len(obs_b),
+         "; ".join(x for x in (
+             f"replacement on the Macola BOM (High): {len(obs_a)}: {nums(obs_a)}" if len(obs_a) else "",
+             f"no replacement on the Macola BOM (Review): {len(obs_b)}: {nums(obs_b)}" if len(obs_b) else "",
+         ) if x)),
         ("Old and replacement part both on the Macola BOM", "High", len(old_and_new), parts(old_and_new)),
         ("Different part type in the same position", "High", len(diff_type), parts(diff_type)),
         ("Quantity differences", "High", len(qty), nums(qty)),
@@ -1314,6 +1413,12 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         r += 1
     put(r, 1, "Total parts", bold=True)
     put(r, 3, len(l1), bold=True)
+    r += 1
+    put(r, 1, f"Packaging lines for separate review: {len(run.packaging)}", fill=ORANGE if len(run.packaging) else None)
+    put(r, 2, "Review" if len(run.packaging) else "None", fill=ORANGE if len(run.packaging) else None)
+    put(r, 3, len(run.packaging), fill=ORANGE if len(run.packaging) else None)
+    put(r, 4, f"On '{PACKAGING_SHEET}'; not in the totals above.")
+    ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=ncol)
     r += 1
     sev = s.get("severity_counts", {})
     put(r, 1, "By severity", bold=True)
