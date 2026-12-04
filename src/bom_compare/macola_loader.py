@@ -82,6 +82,7 @@ class MacolaBom:
     warnings: list = field(default_factory=list)
     raw_row_count: int = 0
     as_of: _dt.date | None = None
+    raw_frame: pd.DataFrame | None = None  # the query result exactly as received ('Macola export (raw)')
 
 
 def _resolve(frame: pd.DataFrame, column_map: dict) -> tuple[dict, list]:
@@ -133,7 +134,7 @@ def load_macola_frame(
 
     query_as_of = to_date(frame[cols["as_of"]].iloc[0]) if "as_of" in cols and len(frame) else None
     as_of = to_date(as_of) if as_of is not None else (query_as_of or _dt.date.today())
-    result = MacolaBom(lines=pd.DataFrame(), model=model, raw_row_count=len(frame), as_of=as_of)
+    result = MacolaBom(lines=pd.DataFrame(), model=model, raw_row_count=len(frame), as_of=as_of, raw_frame=frame)
     w = result.warnings
     if "line_uom" not in cols and "item_uom" not in cols:
         w.append("No Macola unit column found; units treated as blank.")

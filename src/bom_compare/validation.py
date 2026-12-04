@@ -513,6 +513,8 @@ def workbook_snapshot(path) -> dict:
             rows.append([_json_cell(v) for v in row])
         if ws.title in ("Run info", "Summary"):
             rows = [[r[0], MASK, *r[2:]] if r and r[0] in VOLATILE_RUN_INFO else r for r in rows]
+        if ws.title.endswith("(raw)") and rows:
+            rows[0] = [MASK, *rows[0][1:]]  # source note: run time and file date
         snap[ws.title] = rows
     wb.close()
     return snap

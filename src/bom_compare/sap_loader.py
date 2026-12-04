@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import raw_sheets
 from .model import finalize
 from .normalize import header_key, normalize_part, normalize_unit, to_number, to_text
 
@@ -63,6 +64,8 @@ class SapBom:
     anomalies: list = field(default_factory=list)  # list of dicts
     warnings: list = field(default_factory=list)
     raw_row_count: int = 0
+    raw_sheet: object = None  # raw_sheets.RawSheet: the sheet read, as read ('SAP export (raw)')
+    raw_header_sheet: object = None  # raw_sheets.RawSheet of RawHeader, when the file has one
 
 
 def parse_file_name(path) -> dict:
@@ -108,7 +111,8 @@ def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: s
     if not order_qty:
         raise ValueError("order_qty must be non-zero")
 
-    result = SapBom(lines=pd.DataFrame(), raw_row_count=len(frame))
+    result = SapBom(lines=pd.DataFrame(), raw_row_count=len(frame),
+                    raw_sheet=raw_sheets.from_frame(frame, raw_sheets.SAP_RAW))
     records = []
     for i, (_, row) in enumerate(frame.iterrows()):
         raw_material = to_text(row[cols["material"]])
@@ -244,4 +248,13 @@ def load_sap_file(path, order_qty: float | None = None) -> SapBom:
         order_qty = header.get("order_qty_header") or 1.0
     bom = load_sap_rawdata(frame, order_qty=order_qty, source_name=Path(path).name)
     bom.header.update(header)
+    modified = raw_sheets.file_date(path)
+    raw = raw_sheets.read_sheet(path, RAWDATA_SHEET, raw_sheets.SAP_RAW)
+    if raw is not None:  # cell by cell from the file (values and number formats as stored)
+        raw_sheets.sap_notes(raw, Path(path).name, RAWDATA_SHEET, modified)
+        bom.raw_sheet = raw
+    head = raw_sheets.read_sheet(path, RAWHEADER_SHEET, raw_sheets.SAP_HEADER_RAW, header=False)
+    if head is not None:
+        raw_sheets.sap_notes(head, Path(path).name, RAWHEADER_SHEET, modified)
+        bom.raw_header_sheet = head
     return bom

@@ -48,7 +48,7 @@ from .compare import (
     compare_layer1,
     layer1_leaf_ids,
 )
-from . import findings, order_issues, parttypes, sap_findings, sheets
+from . import findings, order_issues, parttypes, raw_sheets, sap_findings, sheets
 from .categories import PACKAGING
 from .normalize import match_key, normalize_part
 from .units import UNIT_MAP_COLUMNS, UnitMap
@@ -92,25 +92,32 @@ OPEN_HAND_CHECK = {
     ],
 }
 
-SHEET_ORDER = [SUMMARY, SIDE_BY_SIDE, PARTS, DISCREPANCIES, GROUP_MAP, UNMATCHED, ANOMALIES,
-               INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, PART_TYPES, ABBREVIATIONS, RUN_INFO]
-SHEET_ORDER[SHEET_ORDER.index(DISCREPANCIES) + 1:SHEET_ORDER.index(DISCREPANCIES) + 1] = [PACKAGING_SHEET]
+MACOLA_RAW, SAP_RAW, SAP_HEADER_RAW = raw_sheets.MACOLA_RAW, raw_sheets.SAP_RAW, raw_sheets.SAP_HEADER_RAW
+
+# jacob 2026-12-04: Discrepancies right after Side by side; raw source tabs last, before Run info.
+SHEET_ORDER = [SUMMARY, SIDE_BY_SIDE, DISCREPANCIES, PARTS, GROUP_MAP, UNMATCHED, ANOMALIES,
+               INACTIVE, ALL_LINES, CROSSREF, OVERRIDES, UNIT_MAP, PART_TYPES, ABBREVIATIONS,
+               MACOLA_RAW, SAP_RAW, SAP_HEADER_RAW, RUN_INFO]
+SHEET_ORDER[SHEET_ORDER.index(PARTS) + 1:SHEET_ORDER.index(PARTS) + 1] = [PACKAGING_SHEET]
 SHEET_ORDER[SHEET_ORDER.index(ABBREVIATIONS) + 1:SHEET_ORDER.index(ABBREVIATIONS) + 1] = [US_SPECIFIC, REJECTED]
 SHEET_ORDER.insert(1, FINDINGS_SHEET)
 
 SHEET_GUIDE = [
     (FINDINGS_SHEET, "One row per issue for the SAP team, with evidence and a suggested check. Fill in Status, "
                      "Reason and Notes, then use this report as 'previous report' to carry them forward."),
-    (SIDE_BY_SIDE, "Both BOMs as trees: Macola left, SAP right, matched parts on the same row."),
+    (SIDE_BY_SIDE, "Both BOMs as trees: Macola left, SAP right, matched parts on the same row. "
+                   "Line numbers link to the raw source tabs."),
+    (DISCREPANCIES, "The rows of 'Parts compared' that are not a plain Match. Line numbers link to the raw "
+                    "source tabs (the first line when there are several)."),
     (PARTS, "Every part, flattened through groups and subassemblies, quantity per one model."),
-    (DISCREPANCIES, "The rows of 'Parts compared' that are not a plain Match."),
     (PACKAGING_SHEET, "Packaging (boxes, skids, bags, shipping / field labels), kept out of the main comparison. "
                       "SAP likely keeps packaging on separate BOMs (structure not yet confirmed): Review."),
     (GROUP_MAP, "Groups (phantoms) matched by their contents. Grouping differences are 'Review'."),
     (UNMATCHED, "Parts found on one side only, with suggested matches to confirm."),
     (ANOMALIES, "Data problems in either BOM: empty phantoms, qty 0, duplicates, repeated groups ..."),
     (INACTIVE, "Macola lines that are obsolete or out of date on the as-of date. Not compared."),
-    (ALL_LINES, "Every input line from both systems, exactly once (the audit trail)."),
+    (ALL_LINES, "Every input line from both systems, exactly once (the audit trail). Line numbers link to "
+                "the raw source tabs."),
     (CROSSREF, "Confirmed Macola = SAP number pairs. Edit, then use this report as 'previous report'."),
     (OVERRIDES, "Phantom yes/no corrections. Edit, then use this report as 'previous report'."),
     (UNIT_MAP, "Allowed unit conversions. Edit, then use this report as 'previous report'."),
@@ -122,6 +129,11 @@ SHEET_GUIDE = [
                   "make an obsolete-part finding say 'US-specific'. Edit, then use this report as 'previous report'."),
     (REJECTED, "Macola / SAP pairs that are different parts: never suggested or paired again. Edit, then use "
                "this report as 'previous report'."),
+    (MACOLA_RAW, "Every row the Macola query returned for this model, all columns, original column order "
+                 "and names, values exactly as returned (inactive and obsolete lines included)."),
+    (SAP_RAW, "The SAP sheet the tool read (RawData), copied as-is: all columns, original headers and "
+              "order, every row, values unchanged."),
+    (SAP_HEADER_RAW, "The SAP export's RawHeader sheet, copied as-is (only when the file has one)."),
     (RUN_INFO, "Inputs, settings, line checks and warnings for this run."),
 ]
 
@@ -273,6 +285,12 @@ class ComparisonRun:
     us_specific: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=findings.US_SPECIFIC_COLUMNS))
     rejected: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=REJECTED_COLUMNS))
     sap_findings: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=sap_findings.COLUMNS))
+    raw_sheets: list = field(default_factory=list)  # raw_sheets.RawSheet: Macola / SAP / SAP header as read
+
+    def raw_for(self, source: str):
+        """The raw tab of 'Macola' or 'SAP' input lines, or None."""
+        title = {"Macola": MACOLA_RAW, "SAP": SAP_RAW}.get(source)
+        return next((r for r in self.raw_sheets if r.title == title), None)
 
     @property
     def other_model_line_count(self) -> int:
@@ -691,7 +709,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    extra_anomalies: list | None = None, unit_changes: dict | None = None,
                    crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None,
                    other_model: list | None = None, model_equivalences: list | None = None,
-                   vocab: parttypes.Vocabulary | None = None) -> ComparisonRun:
+                   vocab: parttypes.Vocabulary | None = None, raw_sheets: list | None = None) -> ComparisonRun:
     """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing.
 
     other_model: SAP phantoms of other models on the order (order_issues); found here when not given.
@@ -773,6 +791,12 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     info.append(("Lines moved out of Discrepancies", f"{len(other_ids)} SAP line(s) under other-model phantoms "
                  "(order issue, one High finding per phantom on 'Anomalies')" if other_ids else "0"))
     info += checks
+    raw_tabs = list(raw_sheets) if raw_sheets is not None else default_raw_sheets(macola, sap)
+    raw_check = raw_line_check(raw_tabs, macola, sap)
+    if raw_check:
+        info.append(raw_check)
+        if raw_check[1].startswith("FAIL"):
+            info.append(("WARNING", raw_check[1]))
     for w in macola.warnings + sap.warnings:
         info.append(("WARNING", w))
     built = layer2_built if layer2_built is not None else group_map is not None
@@ -797,12 +821,45 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    else _editable(previous_sheets.get(OVERRIDES), OVERRIDE_COLUMNS)),
         validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
         model_equivalences=list(model_equivalences), vocab=vocab, kits=refined.kits,
-        packaging=packaging, us_specific=us_frame, rejected=rej_frame,
+        packaging=packaging, us_specific=us_frame, rejected=rej_frame, raw_sheets=raw_tabs,
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     run.sap_findings = sap_findings.build(run, previous_sheets.get(FINDINGS_SHEET),
                                           reasons_from(previous_sheets.get(PARTS)))
     return run
+
+
+def default_raw_sheets(macola, sap) -> list:
+    """Raw tabs from what the loaders kept (used when the caller gives none, e.g. tests)."""
+    tabs = []
+    frame = getattr(macola, "raw_frame", None)
+    if frame is not None:
+        raw = raw_sheets.from_frame(frame, MACOLA_RAW)
+        raw.notes = [f"Source: Macola query result, model {getattr(macola, 'model', '') or '?'}. "
+                     "Every row and column, values exactly as returned.", f"{raw.row_count} rows."]
+        tabs.append(raw)
+    for raw in (getattr(sap, "raw_sheet", None), getattr(sap, "raw_header_sheet", None)):
+        if raw is not None:
+            if not raw.notes:
+                raw.notes = [f"Source: SAP {sap.header.get('source_file', '') or 'export'}, values as read.",
+                             f"{raw.row_count} rows."]
+            tabs.append(raw)
+    return tabs
+
+
+def raw_line_check(raw_tabs: list, macola, sap) -> tuple | None:
+    """Summary line check (jacob 2026-12-04): raw tab row counts equal the input line counts."""
+    parts, ok = [], True
+    for source, bom, title in (("Macola", macola, MACOLA_RAW), ("SAP", sap, SAP_RAW)):
+        raw = next((r for r in raw_tabs if r.title == title), None)
+        if raw is None:
+            continue
+        same = raw.row_count == bom.raw_row_count == len(bom.lines)
+        ok &= same
+        parts.append(f"'{title}' {raw.row_count} rows {'=' if same else '≠'} {len(bom.lines)} {source} input lines")
+    if not parts:
+        return None
+    return ("Line check raw tabs", ("OK: " if ok else "FAIL: ") + "; ".join(parts))
 
 
 def detect_other_model(macola, sap, equivalences=()) -> list:
@@ -963,14 +1020,14 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     _summary_sheet(wb, run)
     _findings_sheet(wb, run, guide[FINDINGS_SHEET])
     _side_sheet(wb, run, guide[SIDE_BY_SIDE])
-    _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
     moved = ""
     if run.other_model:
         moved = (f" {run.other_model_line_count} SAP line(s) of {len(run.other_model)} other-model phantom(s) "
                  f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
                  "they belong to another model on the SAP order, not to this BOM.")
-    _reason_choices(wb[PARTS], LAYER1_COLUMNS)
     _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, guide[DISCREPANCIES] + moved, status_col="Status")
+    _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
+    _reason_choices(wb[PARTS], LAYER1_COLUMNS)
     _table(wb, PACKAGING_SHEET, run.packaging, LAYER1_COLUMNS, guide[PACKAGING_SHEET], status_col="Status",
            empty_note="No packaging lines.")
     _table(wb, GROUP_MAP, run.group_map, list(run.group_map.columns) or GROUP_MAP_COLUMNS, guide[GROUP_MAP],
@@ -991,6 +1048,11 @@ def write_workbook(run: ComparisonRun, path) -> Path:
         _table(wb, name, frame, list(frame.columns), guide[name])
     _table(wb, US_SPECIFIC, run.us_specific, list(run.us_specific.columns), guide[US_SPECIFIC])
     _table(wb, REJECTED, run.rejected, list(run.rejected.columns), guide[REJECTED])
+    for title in (MACOLA_RAW, SAP_RAW, SAP_HEADER_RAW):
+        raw = next((r for r in run.raw_sheets if r.title == title), None)
+        if raw is not None:
+            raw_sheets.write_sheet(wb, raw, FONT)
+    _link_raw_rows(wb, run)
     _table(wb, RUN_INFO, pd.DataFrame(run.run_info, columns=["Item", "Value"]), ["Item", "Value"], guide[RUN_INFO])
     _model_equivalences(wb[RUN_INFO], run.model_equivalences)
 
@@ -998,11 +1060,47 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     for ws in wb.worksheets:
         _print_setup(ws, head, banner, portrait=ws.title in (SUMMARY, RUN_INFO))
         _apply_font(ws)
-        if logo:
+        if logo and ws.title not in raw_sheets.RAW_TITLES:  # raw tabs stay plain
             _place_logo(ws, logo)
     wb.active = 0
     wb.save(path)
     return path
+
+
+# ---- links to the raw source tabs
+
+LINK_FONT_COLOR = "0563C1"
+
+
+def _link_raw_rows(wb, run: ComparisonRun) -> None:
+    """Line numbers on 'All lines', 'Side by side', 'Discrepancies' and 'Parts compared' link to the
+    matching row on the raw source tab (jacob 2026-12-04). A cell listing several lines links to the first."""
+    targets = [(ALL_LINES, sheets.HEADER_ROW, "Line", None), (SIDE_BY_SIDE, sheets.HEADER_ROW + 1, "Macola line", "Macola"),
+               (SIDE_BY_SIDE, sheets.HEADER_ROW + 1, "SAP line", "SAP")]
+    for name in (DISCREPANCIES, PARTS):
+        targets += [(name, sheets.HEADER_ROW, "Macola lines", "Macola"), (name, sheets.HEADER_ROW, "SAP lines", "SAP")]
+    for sheet, header_row, col_name, source in targets:
+        if sheet not in wb.sheetnames:
+            continue
+        ws = wb[sheet]
+        label = sheets.label(sheet, col_name)
+        header = [c.value for c in ws[header_row]]
+        if label not in header:
+            continue
+        col = header.index(label) + 1
+        src_col = header.index(sheets.label(sheet, "Source")) + 1 if source is None else None
+        for r in range(header_row + 1, ws.max_row + 1):
+            cell = ws.cell(row=r, column=col)
+            first = str(cell.value if cell.value is not None else "").split(",")[0].strip()
+            if not first.isdigit():
+                continue
+            src = source or ws.cell(row=r, column=src_col).value
+            raw = run.raw_for(str(src))
+            row = raw.tab_row(int(first)) if raw is not None else None
+            if row is None:
+                continue
+            cell.hyperlink = f"#'{raw.title}'!A{row}"
+            cell.font = Font(name=FONT, size=10, color=LINK_FONT_COLOR, underline="single")
 
 
 # ---- shared pieces
@@ -1568,7 +1666,10 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         r += 1
 
     section("Sheets in this workbook")
+    have_raw = {r.title for r in run.raw_sheets}
     for name, meaning in SHEET_GUIDE:
+        if name in raw_sheets.RAW_TITLES and name not in have_raw:
+            continue
         c = put(r, 1, name, bold=True, color="0563C1")
         c.hyperlink = f"#'{name}'!A1"
         put(r, 2, meaning)
