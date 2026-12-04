@@ -189,6 +189,12 @@ class _Sap:
         return f"path {path}" if path else ""
 
 
+def _qty_text(r, side: str) -> str:
+    if not _s(r.get(f"{side} number")):
+        return "not on the BOM"
+    return f"{_s(r.get(f'{side} qty'))} {_s(r.get(f'{side} unit'))}".strip() or "no quantity"
+
+
 def _row_evidence(r, sap: _Sap) -> dict:
     sap_ids = _ids(r.get("SAP lines"))
     change = next((c for c in (sap.change(x) for x in sap_ids) if c), "")
@@ -397,9 +403,9 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         sap_ids = _ids(r.get("SAP lines"))
         c = Correction(
             UNITS, f"UNIT:{r['Part']}",
-            f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else 'the part'}: {num} '{_s(r['Macola description'])}': "
-            f"check the unit and quantity (Macola {_s(r['Macola qty'])} {_s(r['Macola unit'])}, SAP "
-            f"{_s(r['SAP qty'])} {_s(r['SAP unit'])}).",
+            f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else 'the part'}: {num} "
+            f"'{_s(r['Macola description']) or _s(r['SAP description'])}': check the unit and quantity "
+            f"(Macola {_qty_text(r, 'Macola')}, SAP {_qty_text(r, 'SAP')}).",
             "The two systems count this part in different units, so the quantities can't be compared "
             "(KG is never converted).", "High")
         take(c, ("L1", i), _row_evidence(r, s))
