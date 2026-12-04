@@ -279,3 +279,19 @@ Built from it (v0.9.1):
 4. **Empty piston phantom.** The note says that the phantom would normally hold the piston, the connecting rod and the wrist pin.
 5. **Abbreviations.** INT is now high confidence; 2T.2N is added; OCR and T/P/N stay open. When a previous report
    still has the old, unchanged seed rows, they are upgraded. Rows Jacob edited are kept as written.
+
+## Findings for SAP team sheet (jacob, 2026-12-04)
+- New sheet right after Summary: one row per issue (not per part) for the SAP team. Columns: Issue no., Theme,
+  What's wrong, Evidence (part numbers, both quantities and units, SAP order path), Suggested check or fix,
+  Severity, Status (Open / Confirmed / Not an issue, drop-down), Reason (Jacob), Notes, Issue key.
+- Themes, in this order: this model's own phantoms empty while other-model housings carry its parts; other-model
+  phantom on the SAP order; empty phantoms on physical parts; kits single-part in SAP; SAP uses a part obsolete in
+  Macola (case A High, case B Review); different part type in the same position; quantity differences; unit
+  problems; parts in one system only; one "Packaging for separate review" row (packaging stays on its own sheet).
+  "Other-model phantom on the SAP order" and "Parts in one system only" were added by Claude so no SAP-side
+  finding from the Summary is missing; the Macola-only finding "Old and replacement both on the Macola BOM" is left off.
+- Status, Reason and Notes are read back from the previous report, matched on "Issue key" (theme + part numbers,
+  stable across runs). New issues start as Open. An answered issue that a later run no longer finds stays at the
+  bottom as "No longer found in this run." so no answer is lost. For obsolete-part issues, a reason already given
+  on 'Parts compared' fills Reason when this sheet has none.
+- Code: `sap_findings.py`; the sheet keeps its plain headers (it is an editable sheet).
