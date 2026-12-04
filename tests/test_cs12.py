@@ -327,3 +327,14 @@ def test_header_label_and_value_in_one_cell():
     rows = c.recip_rows()
     rows[0] = [f"Material: {c.RECIP}"]
     assert _load(rows).header["material"] == c.RECIP
+
+
+def test_same_item_twice_told_apart_by_valid_from():
+    """P5 (jacob 2026-12-04): an ended line and its replacement under the same parent + item number."""
+    old = c.item(1, "0040", "80004000", "SCREW M10X30", qty=10, chg_to=c.CHG_UPDATE, vto=c.UPDATE_DATE)
+    new = c.item(1, "0040", "80004000", "SCREW M10X30", qty=12, chg=c.CHG_UPDATE, vfrom=c.UPDATE_DATE)
+    gasket = c.item(1, "0050", "80005000", "GASKET SET")
+    cmp = _compare(c.rows(c.RECIP, c.RECIP_DESC, [old, new, gasket]),
+                   c.rows(c.RECIP, c.RECIP_DESC, [gasket, new, old]))
+    assert cmp.differences.empty
+    assert (cmp.changes["Change type"] == "Unchanged").sum() == 3

@@ -1,9 +1,11 @@
 # BOM Comparison Tool — Plan v2 (handoff draft)
 
-_Updated 2026-12-03 after reviewing the first real exports for **4HTE-15-2NU-0K** (Macola) / **100036126** (SAP, plant 6010), Jacob's decisions the same day (section 9), and the Phase 1 Macola discovery results (section 9.6)._
+_Updated 2026-12-03 after reviewing the first real exports for **4HTE-15-2NU-0K** (Macola) / **100036126** (SAP, plant 6010), Jacob's decisions the same day (section 9), and the Phase 1 Macola discovery results (section 9.6). Updated 2026-12-04 for the expanded purpose: verifying and correcting SAP super BOMs, variants and selection rules (section 10)._
 
 ## 1. Goal and principle
 Compare BITZER US Macola BOMs with the BOMs set up in BITZER US SAP, focused on phantom (group) part numbers and their breakdowns. Output: an Excel workbook management can read — side-by-side first, discrepancy logic second.
+
+**Expanded 2026-12-04 (section 10):** also verify and correct SAP **super BOMs, variants (configured materials) and selection rules** against Macola, for any compressor family. The tool **never writes to SAP**: it proposes changes, people approve them, test them in QR3, verify, and apply them in PR3.
 
 **Principle:** the tool is an independent check on the SAP implementation. Nothing from the migration (mapping files, SAP data) is trusted by default; every match is earned from BOM evidence or confirmed by a person.
 
@@ -56,7 +58,7 @@ Compare BITZER US Macola BOMs with the BOMs set up in BITZER US SAP, focused on 
    - Rules: trim padding; keep item numbers as text; keep qty-0 and "REPLACED BY" lines but flag them.
 2. **SAP — user selects the export file**
    - **Decided 2026-12-03: the production-order component export (RawData layout above) is the SAP input for now.**
-   - Later (not now): a higher-level review against the master BOM via CS12 / Fiori multilevel export (setup guide already written). Keep the SAP loader modular so a CS12 reader can be added.
+   - ~~Later (not now): CS12~~ — **built 2026-12-04:** the CS12 multilevel export of a material (master BOM) is read too, detected automatically (section 10.3).
    - The tool reads the header (material, plant, order) and RawData; the boss's file name pattern `<MacolaModel>_BoM_<SAPmaterial>_<plant>_<date>.xlsx` gives the model pairing.
 
 ## 4. Matching and comparison rules
@@ -79,15 +81,16 @@ Python Windows tool (tkinter, like the RMA Tools workbench): model search box + 
 ## 7. Build phases
 1. **Discovery (read-only):** run `macola_bom_discovery.sql` on the work laptop; confirm BOM/item master column names, phantom/kit flags, padding, the meaning of the second item number. AI review: compare the SQL explosion of 4HTE-15-2NU-0K line-by-line with the Sheet1 report export.
 2. **Macola loader + model search** (SQL → normalized table), tested against the report export.
-3. **SAP loader** for RawData (+ CS12 format later).
+3. **SAP loader** for RawData (+ CS12, built 2026-12-04).
 4. **Layer 1:** side-by-side Excel.
 5. **Layer 2:** group matching, part matching, anomalies, cross-reference workflow.
 6. **Windows UI** wrapper and packaging.
 7. **Validation before any management review (decided 2026-12-03):** see section 9.4.
+8. **Configuration (2026-12-04):** phase A built; phases B/C after real exports (section 10.5).
 
 ## 8. Open questions
-1. SAP team: why does order 23534566 carry 12 other-model housing phantoms, and why do `30809143` / `30809169` / `30809163` have no components? Is 100036126 a variant (super) BOM?
-2. SAP team: is the production-order export acceptable as "the SAP BOM", or should comparisons use CS12 of the master BOM?
+1. ~~SAP team: why 12 other-model housings and empty own phantoms? Is 100036126 a variant?~~ — answered 2026-12-04 (section 10.2): 100036126 is a configured material of 100023199; change 500000037826 added the housings without selection rules and ended the own phantoms' items.
+2. ~~Production order or CS12?~~ — both are read (section 10.3). A plain CS12 of a configurable material lists every option, so it is not "what gets built"; a production order is what SAP exploded for that order.
 3. ~~Macola phantom flag~~ — answered: none in use (`kit_feat_fg` is empty); rule in 9.6.
 4. ~~Unlabeled report columns~~ — answered in 9.6.
 5. ~~Unit equivalences~~ — decided, see 9.2.
@@ -141,3 +144,77 @@ Phase 1 discovery ran read-only on the work laptop. `sql/macola_bom_explosion.sq
 5. **Quantities.** The printed report shows the quantity extended per compressor. The loader reads qty per parent and calculates the extended quantity itself. Validation (9.4.1) compares extended to extended.
 6. **Printed reports can be older than live data.** `91025455` now reads "REPLACED BY 910011-50-2K" in Macola, but the printed report says "REPLACED BY 910254-55-2K". Validation against printed reports must allow for description and date-driven differences, and explain each one rather than count it as a load error.
 7. **Report columns (answers open question 4):** level, item (dash-less), description 1, extended qty, unit, a constant 0, line activity marker, `stocked_fg`, `bulk_issue_fg`, and a "second item number" that is only a display truncation (first 6 + last 2 characters), not used for matching.
+
+## 10. Expanded purpose: SAP super BOMs, variants and selection rules (decided 2026-12-04)
+
+### 10.1 Goal
+Help set up and verify SAP super BOMs and their variants (configured materials) against Macola, including the
+class/characteristic mapping and the selection rules, and recommend correct changes.
+
+**The tool never writes to SAP.** Every change goes through people:
+
+1. **Propose** – the tool lists findings and proposed changes with their evidence (Corrections workbook today,
+   "Proposed changes" sheet in phase C).
+2. **Approve** – Jacob / the SAP team approve each change (Status and Approved-by columns, read back next run).
+3. **QR3** – the change is made and tested in the QR3 test system (CU50 per affected variant).
+4. **Verify** – the tool compares exports from after the change (two-date or before/after comparison, section 10.4)
+   and reruns the Macola comparison for the affected variants.
+5. **PR3** – only then is the change applied in production, and verified again with a fresh export.
+
+### 10.2 What SAP looks like (Jacob, 2026-12-04)
+- A family is one **configurable material** (e.g. 100023199 "reciprocating comp., semi-hermetic CKHE4") with a
+  **super BOM** that lists every option, and a class whose characteristics describe the variants.
+- Items carry **selection rules** (object dependencies). An item without one goes to every variant.
+- Each sold model is a **configured material** (material variant), e.g. 100036126 (4HTE-15K), allocated to the
+  configurable material (plant 6010, usage 1, alternative 1). Its BOM is the super BOM resolved by its
+  characteristic values; CS03 on it gives message 29076.
+- Change 500000037826 (valid 08/01/2026) added 12 housing phantoms to 100023199 without selection rules and ended
+  the items of 4HTE's own phantoms, which explains the 12 housings / 48 pistons on order 23534566 (section 2.1).
+- The setup is believed to be the same for all compressor families.
+
+### 10.3 Family-agnostic rules
+- No family, material number, characteristic name or value is hard-coded. A family is selected by its configurable
+  material number; everything else comes from exports or editable tables.
+- Characteristics and values come from the family's class, loaded per family; the resolver and rule recommender work
+  with whatever characteristics a family has.
+- Per-family **Model mapping** table (Macola model ↔ configured material ↔ configurable material), editable, read back
+  from the previous report; the tool proposes mappings (description and part overlap) for Jacob to confirm.
+- Part types and abbreviations stay editable, with a per-family section allowed; Run info lists unmatched description
+  words per family.
+- A material with no allocation to a configurable material falls back to the simple BOM comparison (sections 1–9).
+- Tests run a second synthetic family with different characteristics (a screw family with "Volume ratio" and
+  "Slide valve") through the same code.
+
+### 10.4 Inputs and comparisons
+| Input / comparison | What it answers | Status |
+|---|---|---|
+| Production order (RawData) vs Macola | What SAP actually builds for one order | built |
+| CS12 of a material vs Macola | Master BOM vs Macola; for a configurable material the notice "All options listed; not what a variant gets." | built |
+| Two CS12 exports of one material (two dates, or before/after a correction) | Lines ended / added / changed by change number; "Phantom emptied by change <no.> on <date>" | built |
+| Object-dependency column in a CS03/CS12 export | "Optional item without selection rule" (High) | built; column name to confirm with a real export |
+| Groups without selection rules (other-model, variant, reman) | Groups added without rules, by change number | built (v0.9.5/v0.9.6) |
+| Corrections workbook | Root causes, one correction per cause, Status read back | being merged |
+| Class, object dependencies, variant values | Resolve each variant's BOM; recommend rules | phase B/C (design: `docs/design_configuration.md`) |
+
+### 10.5 Phases
+- **Phase A (built 2026-12-04, PR #37):** CS12 loader; two-date comparison; configured vs configurable fields and
+  notice; optional items without selection rule; second synthetic family.
+- **Phase B (after real exports):** loaders for class/characteristics, object-dependency text and variant values; a
+  resolver that evaluates selection conditions (=, <>, IN, AND, OR, NOT, SPECIFIED) against a variant's values to
+  produce its BOM; per-variant comparison with Macola; Model mapping table with proposals.
+- **Phase C:** rule recommender (infers each optional item's condition from which Macola models use it, with
+  confidence and counter-examples); family-wide impact check for every proposed rule; "Proposed changes" sheet
+  (object, current, proposed, evidence, variants affected, QR3 test steps with CU50, approval columns).
+- Exports needed and open questions: `docs/design_configuration.md` sections 9–10.
+
+### 10.6 Validation
+The plan 9.4 gate applies to every new comparison: synthetic tests first, then a laptop run on real exports checked
+against a hand comparison (first: CS12 of 100036126, 07/15/2026 vs 12/04/2026, against
+`SAP_100036126_CS12_Jul-vs-Dec_comparison.xlsx`), then before/after exports of a real correction (material
+100002305, in progress with the SAP team). The resolver is validated against a production order of the same variant
+before any rule proposal is shown as ready.
+
+### 10.7 Releases
+Releases stay deliberate and versioned. No release now; the next release comes after the Corrections workbook is
+merged.
+

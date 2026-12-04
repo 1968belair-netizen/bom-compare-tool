@@ -43,25 +43,4 @@ Layer 1 / Layer 2 with both sides from SAP; (b) a column on the existing report 
 on the master BOM.
 **Recommended: (a) first**, then (b) once (a) is validated on a real pair of exports.
 
-## CS12 and configuration (phase A, 2026-12-04)
-
-**P3. CS12 quantities: divide by Base Qty or Reqd Qty?** CS12 shows component quantities for the Reqd Qty
-entered on its selection screen. Jacob's rule is to divide by Base Qty; that is right when both are 1 (the usual
-case for compressors). Options: (a) divide by Base Qty (as told) and warn on Run info when Reqd Qty differs;
-(b) divide by Reqd Qty.
-**Recommended: (b) if CS12 is run with Reqd Qty other than 1**, otherwise either is the same. Went with (a), with the warning.
-
-**P4. Object-dependency column in a CS03/CS12 export.** The CS12 layout Jacob sent has no OD column. The loader
-accepts a column headed "Object dependency", "Object dependencies", "Obj. dependency", "Dependency",
-"Selection condition" or "OD"; a blank, "-", "N", "No", "0" or "False" means no dependency, anything else (X or a
-dependency name) means it has one. Options: (a) keep these names and confirm with the first real export;
-(b) an editable column-mapping table on Run info.
-**Recommended: (a)**, then fix the names to the real header. Went with (a).
-
-**P5. Two-date matching key.** Lines are matched on parent path (part numbers of the parents) + item number; if a
-phantom itself is replaced by another number, its items show as ended and added rather than changed.
-Options: (a) as built; (b) match on item-number path only (item numbers of the parents), so items under a
-renumbered phantom pair up.
-**Recommended: (a)** until the real Jul-vs-Dec comparison shows whether (b) is needed. Went with (a).
-
 ## Laptop thread

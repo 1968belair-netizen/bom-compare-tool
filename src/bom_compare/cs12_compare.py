@@ -14,7 +14,7 @@ and after a correction of a master BOM. Every line of both exports ends up in ex
 
 Lines are matched by path + item number: the parent chain of part numbers plus the item number.
 Lines with the same component at the same path + item are paired first, then the rest of the
-same path + item.
+same path + item; valid-from tells apart two lines with the same parent + item (P5).
 
 Finding "Phantom emptied by change <no.> on <date>" (High): every item of a phantom in the
 earlier export ended on the same date by the same change. The summary groups everything by
@@ -73,32 +73,36 @@ def _key(it) -> tuple:
 
 
 def match_items(before: pd.DataFrame, after: pd.DataFrame) -> list:
-    """[(before row or None, after row or None)], every row of both exactly once."""
+    """[(before row or None, after row or None)], every row of both exactly once.
+
+    Passes, most specific first (P5, jacob 2026-12-04): path + item + component + valid-from (the same item
+    record), path + item + component, path + item + valid-from, path + item. Valid-from tells apart an
+    ended line and its replacement when the same parent + item number appears twice. Within a key, records
+    pair in valid-from order.
+    """
     b_rows = [r for _, r in before.iterrows()]
     a_rows = [r for _, r in after.iterrows()]
-    used_a, pairs = set(), []
-    paired_b = {}
-    for exact in (True, False):
+
+    def vf(r):
+        return r["valid_from"] or _dt.date.min
+
+    used_a, paired_b = set(), {}
+    passes = (lambda r: (r["part"], vf(r)), lambda r: (r["part"],), lambda r: (vf(r),), lambda r: ())
+    for extra in passes:
         by_key: dict = {}
-        for i, a in enumerate(a_rows):
-            if i in used_a:
-                continue
-            k = _key(a) + ((a["part"],) if exact else ())
-            by_key.setdefault(k, []).append(i)
-        for j, b in enumerate(b_rows):
+        for i in sorted(range(len(a_rows)), key=lambda i: vf(a_rows[i])):
+            if i not in used_a:
+                by_key.setdefault(_key(a_rows[i]) + extra(a_rows[i]), []).append(i)
+        for j in sorted(range(len(b_rows)), key=lambda j: vf(b_rows[j])):
             if j in paired_b:
                 continue
-            k = _key(b) + ((b["part"],) if exact else ())
-            cands = by_key.get(k)
+            cands = by_key.get(_key(b_rows[j]) + extra(b_rows[j]))
             if cands:
                 i = cands.pop(0)
                 used_a.add(i)
                 paired_b[j] = i
-    for j, b in enumerate(b_rows):
-        pairs.append((b, a_rows[paired_b[j]] if j in paired_b else None))
-    for i, a in enumerate(a_rows):
-        if i not in used_a:
-            pairs.append((None, a))
+    pairs = [(b, a_rows[paired_b[j]] if j in paired_b else None) for j, b in enumerate(b_rows)]
+    pairs += [(None, a) for i, a in enumerate(a_rows) if i not in used_a]
     return pairs
 
 
