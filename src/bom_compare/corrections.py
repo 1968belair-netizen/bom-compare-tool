@@ -1,0 +1,743 @@
+"""Corrections workbook (jacob, 2026-12-04): what to change in SAP, grouped by root cause.
+
+The Details workbook (report.py) lists symptoms: one row per part. This file lists causes: one row
+per correction, sorted by how many differences it clears, with the lines each one explains on an
+'Evidence' sheet.
+
+Difference lines
+    - every row of 'Parts compared' and 'Packaging (separate review)' that is not a Match or a
+      Converted match;
+    - every part line (a line with no components) under an SAP group that is left out of the
+      comparison because it has no selection rule or names another model (order_issues).
+
+Each difference line is given to exactly one cause, in this order (first that fits wins):
+    a. groups without selection rules (variant, other-model and reman groups): every part line under
+       them, and the quantity rows they explain. One correction per change number that added them
+       (one per group when there is no change number).
+    b. emptied phantoms: an SAP phantom with no components where Macola has the parts under the same
+       group (same number, or paired on the Group map): the missing parts and the empty phantom.
+    c. kits: SAP single part, Macola group: the group's contents and the kit row.
+    d. renumbered parts: confirmed cross-reference or High-confidence suggestion pairs (both rows).
+    e. packaging (everything inside a Macola GRP,PKG group included): one correction.
+    f. superseded / obsolete parts (cases A and B, and Macola's old-and-replacement rows).
+    g. unit problems: one correction per part.
+    h. everything left: one row per part difference, listed as "remaining" for review.
+
+`build()` checks that every difference line is explained exactly once (CorrectionsError if not).
+Status (Open / Done / Not an issue) and Notes are read back from the previous Corrections file by Key.
+Nothing here changes the comparison: everything is read from the finished run.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+from . import __version__, findings, order_issues
+from .compare import (CONVERTED_MATCH, INACTIVE_IN_MACOLA, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS,
+                      UNIT_MISMATCH)
+from .normalize import match_key
+
+SHEET = "Corrections"
+EVIDENCE = "Evidence"
+COLUMNS = ["#", "What to change in SAP", "Why", "Clears", "Severity", "Status", "Notes", "Key"]
+EVIDENCE_COLUMNS = ["Correction #", "Part number", "Description", "Macola qty", "Macola unit", "SAP qty",
+                    "SAP unit", "SAP path", "Change number", "Difference"]
+STATUS_CHOICES = ["Open", "Done", "Not an issue"]
+OPEN = "Open"
+NO_LONGER_FOUND = "No longer found in this run."
+REMAINING_TITLE = "Remaining differences, one by one (review each)"
+
+# causes, in assignment order
+NO_RULE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, REMAINING = "abcdefgh"
+CAUSE_NAMES = {
+    NO_RULE: "Group without selection rule", EMPTIED: "Emptied phantom", KIT: "Kit", RENUMBERED: "Renumbered part",
+    PACKAGING: "Packaging", OBSOLETE: "Superseded / obsolete part", UNITS: "Unit problem",
+    REMAINING: "Individual difference",
+}
+
+OUTPUT_CORRECTIONS = "corrections"  # "Corrections only" (form default)
+OUTPUT_BOTH = "both"  # "Corrections + details"
+OUTPUT_LABELS = {OUTPUT_CORRECTIONS: "Corrections only", OUTPUT_BOTH: "Corrections + details"}
+
+
+class CorrectionsError(AssertionError):
+    """A difference line is not explained exactly once (should never happen; the file is not written)."""
+
+
+@dataclass
+class Correction:
+    cause: str
+    key: str
+    what: str
+    why: str
+    severity: str
+    lines: list = field(default_factory=list)  # evidence dicts (EVIDENCE_COLUMNS without 'Correction #')
+    ids: list = field(default_factory=list)  # difference ids it explains
+    number: int = 0
+    status: str = OPEN
+    notes: str = ""
+
+    @property
+    def clears(self) -> int:
+        return len(self.ids)
+
+
+@dataclass
+class Corrections:
+    corrections: list  # causes a-g, sorted, numbered first
+    remaining: list  # cause h, numbered after the corrections
+    gone: list  # answered corrections from the previous file that are not found any more
+    total: int  # difference lines
+    matched: int  # parts that match (Match + Converted match)
+    converted: int  # of which after a unit conversion
+    info: list  # (label, value) shown at the top
+    sentence: str
+
+    @property
+    def explained(self) -> int:
+        return sum(c.clears for c in self.corrections)
+
+    @property
+    def rows(self) -> list:
+        return self.corrections + self.remaining + self.gone
+
+
+# ---------------------------------------------------------------- helpers
+
+def _s(v) -> str:
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ""
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v).strip()
+
+
+def _ids(cell) -> list:
+    return [int(x) for x in str(cell or "").replace(" ", "").split(",") if x.strip().isdigit()]
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _plural(n: int, word: str, many: str | None = None) -> str:
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def _range(items: list) -> str:
+    items = [i for i in items if i]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return f"item {items[0]}"
+    return f"items {items[0]}–{items[-1]}" if len(items) > 3 else "items " + ", ".join(items)
+
+
+class _Sap:
+    """SAP line facts: item numbers, change numbers and paths (CS12 items when the export has them)."""
+
+    def __init__(self, sap):
+        self.lines = sap.lines.set_index(sap.lines["line_id"].astype(int)) if not sap.lines.empty else sap.lines
+        items = getattr(sap, "items", None)
+        self.items = {}
+        if items is not None and not items.empty:
+            for r in items.to_dict("records"):
+                self.items[int(r["line_id"])] = r
+        self.cs12 = getattr(sap, "format", "") == "CS12" or bool(self.items)
+        hdr = sap.header
+        self.material = _s(hdr.get("material", "")) or _s(hdr.get("file_material", ""))
+        self.order = _s(hdr.get("order", ""))
+
+    def item(self, lid) -> str:
+        r = self.items.get(int(lid)) if lid is not None else None
+        return _s(r.get("item_path") or r.get("item")) if r else ""
+
+    def top_item(self, lid) -> str:
+        r = self.items.get(int(lid)) if lid is not None else None
+        return _s(r.get("item")) if r else ""
+
+    def change(self, lid) -> str:
+        r = self.items.get(int(lid)) if lid is not None else None
+        return _s(r.get("change_from")) if r else ""
+
+    def path(self, lid) -> str:
+        try:
+            return _s(self.lines.loc[int(lid), "path"])
+        except (KeyError, TypeError, ValueError):
+            return ""
+
+    def bom(self) -> str:
+        """Where the SAP team looks: the BOM in CS02 (CS03 to look only), or the order in CO03."""
+        if self.cs12:
+            return f"CS02 BOM {self.material}" if self.material else "CS02 BOM"
+        text = f"CS02 BOM {self.material}" if self.material else "CS02 BOM"
+        return text + (f" (production order {self.order} in CO03)" if self.order else "")
+
+    def where(self, lid) -> str:
+        """'item 0030' on a CS12 BOM, else the path on the order."""
+        item = self.item(lid)
+        if item:
+            return f"item {item}"
+        path = self.path(lid)
+        return f"path {path}" if path else ""
+
+
+def _row_evidence(r, sap: _Sap) -> dict:
+    sap_ids = _ids(r.get("SAP lines"))
+    change = next((c for c in (sap.change(x) for x in sap_ids) if c), "")
+    return {
+        "Part number": _s(r.get("Macola number")) or _s(r.get("SAP number")) or _s(r.get("Part")),
+        "Description": _s(r.get("Macola description")) or _s(r.get("SAP description")),
+        "Macola qty": _num(r.get("Macola qty")) if _s(r.get("Macola qty")) else "",
+        "Macola unit": _s(r.get("Macola unit")),
+        "SAP qty": _num(r.get("SAP qty")) if _s(r.get("SAP qty")) else "",
+        "SAP unit": _s(r.get("SAP unit")),
+        "SAP path": _s(r.get("SAP paths")),
+        "Change number": change,
+        "Difference": _s(r.get("Status")),
+    }
+
+
+def _line_evidence(lid: int, sap: _Sap, group) -> dict:
+    line = sap.lines.loc[lid]
+    return {
+        "Part number": _s(line.get("part_original")) or _s(line.get("part")),
+        "Description": _s(line.get("description")),
+        "Macola qty": "", "Macola unit": "",
+        "SAP qty": _num(line.get("qty_extended")), "SAP unit": _s(line.get("unit")),
+        "SAP path": _s(line.get("path")),
+        "Change number": sap.change(lid) or group.change,
+        "Difference": f"In SAP only, under {group.number} '{group.description}' (no selection rule)"
+        if group.without_rule else f"In SAP only, under other-model phantom {group.number}",
+    }
+
+
+def _descendant_leaves(lines: pd.DataFrame, roots: set) -> set:
+    kids: dict = {}
+    for lid, p in zip(lines["line_id"].astype(int), lines["parent_line_id"]):
+        if p is not None and not pd.isna(p):
+            kids.setdefault(int(p), []).append(lid)
+    out, stack = set(), list(roots)
+    while stack:
+        cur = stack.pop()
+        for k in kids.get(cur, []):
+            stack.append(k)
+            if k not in kids:
+                out.add(k)
+    return out
+
+
+# ---------------------------------------------------------------- build
+
+def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: pd.DataFrame | None = None,
+          today: _dt.date | None = None) -> Corrections:
+    """Corrections for a finished report.ComparisonRun. previous: the Corrections sheet of the previous file."""
+    s = _Sap(sap)
+    l1 = pd.concat([run.side_by_side, run.packaging], ignore_index=True) \
+        if not run.packaging.empty else run.side_by_side.reset_index(drop=True)
+    statuses = l1["Status"] if not l1.empty else pd.Series(dtype=str)
+    matched = int(statuses.isin([MATCH, CONVERTED_MATCH]).sum())
+    converted = int((statuses == CONVERTED_MATCH).sum())
+    rows = {i: r for i, r in l1.iterrows() if r["Status"] not in (MATCH, CONVERTED_MATCH)}
+    sap_parents = set(sap.lines["parent_line_id"].dropna().astype(int)) if not sap.lines.empty else set()
+    diff_lines: dict = {}  # SAP line id -> group (part lines under groups left out of the comparison)
+    for p in run.other_model:
+        for lid in sorted(p.line_ids):
+            if lid not in sap_parents and lid in s.lines.index:
+                diff_lines.setdefault(int(lid), p)
+    universe = {("L1", i) for i in rows} | {("SAP", lid) for lid in diff_lines}
+    free = set(universe)
+    out: list = []
+
+    def take(c: Correction, ident, evidence: dict) -> None:
+        if ident in free:
+            free.discard(ident)
+            c.ids.append(ident)
+            c.lines.append(evidence)
+
+    def free_rows(pred) -> list:
+        return [i for i, r in rows.items() if ("L1", i) in free and pred(r)]
+
+    # a. groups without selection rules
+    by_key: dict = {}
+    for p in run.other_model:
+        if p.kind == order_issues.KIND_PHANTOM:
+            key = f"OTHER-MODEL:{match_key(p.part)}"
+        elif p.change:
+            key = f"NO-RULE:CHANGE:{p.change}"
+        else:
+            key = f"NO-RULE:{match_key(p.part)}"
+        by_key.setdefault(key, []).append(p)
+    for key, groups in by_key.items():
+        c = _no_rule(key, groups, s)
+        for p in groups:
+            for lid, g in diff_lines.items():
+                if g is p:
+                    take(c, ("SAP", lid), _line_evidence(lid, s, p))
+            names = set(p.explained)
+            for i in free_rows(lambda r: order_issues.is_explained(r["Status"])):
+                r = rows[i]
+                if {_s(r["Macola number"]), _s(r["SAP number"]), _s(r["Part"])} & names:
+                    take(c, ("L1", i), _row_evidence(r, s))
+        if c.ids:
+            c.why += f" {_explains(c)}"
+            out.append(c)
+
+    # b. emptied phantoms
+    other_ids = order_issues.other_model_line_ids(run.other_model)
+    pairs_by_sap: dict = {}
+    gm = run.group_map
+    if gm is not None and not gm.empty and {"Macola number", "SAP number"} <= set(gm.columns):
+        for m_num, s_num in zip(gm["Macola number"], gm["SAP number"]):
+            m_num, s_num = _s(m_num), _s(s_num)
+            if m_num and s_num and ";" not in m_num and ";" not in s_num:
+                pairs_by_sap.setdefault(match_key(s_num), set()).add(match_key(m_num))
+    empty = sap.lines[sap.lines["is_phantom"].astype(bool) & ~sap.lines["has_children"].astype(bool)] \
+        if not sap.lines.empty else sap.lines
+    m_lines = macola.lines
+    for _, ph in empty.iterrows():
+        lid, k = int(ph["line_id"]), str(ph["part"])
+        if lid in other_ids:
+            continue
+        group_keys = {k} | pairs_by_sap.get(k, set())
+        roots = set(m_lines.loc[m_lines["part"].astype(str).isin(group_keys) & m_lines["has_children"].astype(bool),
+                                "line_id"].astype(int)) if not m_lines.empty else set()
+        inside = _descendant_leaves(m_lines, roots) if roots else set()
+        missing = free_rows(lambda r: r["Status"] == MISSING_IN_SAP and _ids(r["Macola lines"])
+                            and set(_ids(r["Macola lines"])) <= inside)
+        paired = free_rows(lambda r: r["Status"] == findings.EMPTY_PAIR and lid in _ids(r["SAP lines"]))
+        if not missing and not paired:
+            continue
+        m_group = m_lines[m_lines["line_id"].astype(int).isin(roots)] if roots else m_lines.iloc[0:0]
+        m_num = _s(m_group["part_original"].iloc[0]) if not m_group.empty else ""
+        n = len(missing) + len(paired)
+        c = Correction(
+            EMPTIED, f"EMPTY:{k}",
+            f"{s.bom()} → {s.where(lid) or 'phantom'}: phantom {_s(ph['part_original'])} "
+            f"'{_s(ph['description'])}' has no components. Add the {_plural(n, 'part')} Macola has"
+            + (f" under group {m_num}" if m_num else "") + " (see Evidence).",
+            "This group is empty in SAP, so its parts are never issued; Macola has them.", "High")
+        for i in paired + missing:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        for i in free_rows(lambda r: r["Status"] == MISSING_IN_MACOLA and _ids(r["SAP lines"]) == [lid]):
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
+
+    # c. kits
+    for m_num, s_num, n in run.kits:
+        c = Correction(
+            KIT, f"KIT:{match_key(m_num)}:{match_key(s_num)}",
+            f"CS03 BOM of kit {s_num}: check it holds the {_plural(n, 'part')} of Macola group {m_num} with the "
+            "same quantities (see Evidence).",
+            f"SAP lists {s_num} as one part, so what is inside it can't be compared from this export.", "Review")
+        for i in free_rows(lambda r: r["Status"] == findings.KIT_CONTENTS
+                           and f"SAP kit {s_num} " in _s(r.get("Note")) + " "):
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        for i in free_rows(lambda r: r["Status"] == findings.SAP_KIT and str(r["Part"]) == match_key(s_num)):
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        if c.ids:
+            out.append(c)
+
+    # d. renumbered parts
+    if part_matches is not None and not part_matches.empty:
+        for _, pm in part_matches.iterrows():
+            method, status, conf = _s(pm.get("Method")), _s(pm.get("Status")), _s(pm.get("Confidence"))
+            confirmed = method.lower().startswith("cross") and status == "Matched"
+            suggested = conf == "High" and any(w in status.lower() for w in ("suggest", "propos"))
+            mk, sk = _s(pm.get("Macola part")), _s(pm.get("SAP part"))
+            if not (confirmed or suggested) or not mk or not sk or mk == sk:
+                continue
+            m_row = free_rows(lambda r: r["Status"] == MISSING_IN_SAP and str(r["Part"]) == mk)
+            s_row = free_rows(lambda r: r["Status"] == MISSING_IN_MACOLA and str(r["Part"]) == sk)
+            if not m_row or not s_row:
+                continue
+            c = _renumbered(rows[m_row[0]], rows[s_row[0]], confirmed, s)
+            take(c, ("L1", m_row[0]), _row_evidence(rows[m_row[0]], s))
+            take(c, ("L1", s_row[0]), _row_evidence(rows[s_row[0]], s))
+            out.append(c)
+
+    # e. packaging
+    pkg = free_rows(lambda r: _s(r.get("Category")) == "Packaging")
+    if pkg:
+        groups = sorted({_s(x) for x in m_lines.loc[m_lines["description"].astype(str).str.match(
+            r"^\s*GRP\s*,\s*(PKG|PCKG)\b", case=False), "part_original"]}) if not m_lines.empty else []
+        c = Correction(
+            PACKAGING, "PACKAGING",
+            f"Review packaging separately: {_plural(len(pkg), 'packaging line')} differ"
+            + (f" (Macola packaging group {', '.join(groups)})" if groups else "")
+            + ". Check the SAP packaging BOM, not this BOM.",
+            "SAP usually keeps packaging on its own BOM, so these parts are expected to differ here.", "Review")
+        for i in pkg:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
+
+    # f. superseded / obsolete parts
+    obs = (findings.SAP_OBSOLETE, findings.SAP_DROPPED, INACTIVE_IN_MACOLA, findings.OBS_NOT_COMPARED)
+    for i in free_rows(lambda r: r["Status"] in obs):
+        r = rows[i]
+        c = _obsolete(r, s)
+        take(c, ("L1", i), _row_evidence(r, s))
+        if r["Status"] == findings.SAP_OBSOLETE:
+            for j in free_rows(lambda x: x["Status"] == findings.REPLACEMENT_NOT_IN_SAP
+                               and f"replacement for {_s(r['SAP number'])};" in _s(x.get("Note"))):
+                take(c, ("L1", j), _row_evidence(rows[j], s))
+        out.append(c)
+
+    # g. unit problems
+    for i in free_rows(lambda r: r["Status"] == UNIT_MISMATCH):
+        r = rows[i]
+        num = _s(r["SAP number"]) or _s(r["Macola number"])
+        sap_ids = _ids(r.get("SAP lines"))
+        c = Correction(
+            UNITS, f"UNIT:{r['Part']}",
+            f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else 'the part'}: {num} '{_s(r['Macola description'])}': "
+            f"check the unit and quantity (Macola {_s(r['Macola qty'])} {_s(r['Macola unit'])}, SAP "
+            f"{_s(r['SAP qty'])} {_s(r['SAP unit'])}).",
+            "The two systems count this part in different units, so the quantities can't be compared "
+            "(KG is never converted).", "High")
+        take(c, ("L1", i), _row_evidence(r, s))
+        out.append(c)
+
+    # h. everything left
+    remaining = []
+    for i in sorted(free_rows(lambda r: True), key=lambda i: (_s(rows[i]["Status"]), str(rows[i]["Part"]))):
+        c = _remaining(rows[i], s)
+        take(c, ("L1", i), _row_evidence(rows[i], s))
+        remaining.append(c)
+
+    # every difference line explained exactly once
+    seen = [x for c in out + remaining for x in c.ids]
+    if len(seen) != len(set(seen)) or set(seen) != universe or free:
+        raise CorrectionsError(f"{len(universe)} difference lines, {len(set(seen))} explained, "
+                               f"{len(seen) - len(set(seen))} twice, {len(free)} left over")
+
+    order = {c: n for n, c in enumerate("abcdefgh")}
+    out.sort(key=lambda c: (-c.clears, order[c.cause], c.key))
+    sev = {"High": 0, "Review": 1}
+    remaining.sort(key=lambda c: (sev.get(c.severity, 2), c.key))
+    for n, c in enumerate(out + remaining, start=1):
+        c.number = n
+    gone = _read_back(out + remaining, previous)
+    for n, c in enumerate(gone, start=len(out) + len(remaining) + 1):
+        c.number = n
+
+    total = len(universe)
+    explained = sum(c.clears for c in out)
+    info = [
+        ("Model", _s(run.summary.get("model", ""))),
+        ("SAP material", _s(run.summary.get("sap_material", "")) or s.material),
+        ("Date", (today or _dt.date.today()).strftime("%Y-%m-%d")),
+        ("Tool version", __version__),
+        ("Validation", run.validation),
+    ]
+    return Corrections(corrections=out, remaining=remaining, gone=gone, total=total, matched=matched,
+                       converted=converted, info=info, sentence=sentence(len(out), explained, total, matched))
+
+
+def sentence(n: int, explained: int, total: int, matched: int = 0) -> str:
+    if total == 0:
+        return f"No differences: all {_plural(matched, 'part')} match."
+    left = total - explained
+    text = (f"{_plural(n, 'correction')} explain{'s' if n == 1 else ''} {explained} of "
+            f"{_plural(total, 'difference')}")
+    if left:
+        return text + f"; {_plural(left, 'difference')} remain{'s' if left == 1 else ''} for review."
+    return text + "; none remain."
+
+
+def _explains(c: Correction) -> str:
+    n_lines = sum(1 for x in c.ids if x[0] == "SAP")
+    n_qty = sum(1 for x in c.ids if x[0] == "L1")
+    parts = []
+    if n_lines:
+        parts.append(f"adds {_plural(n_lines, 'part line')} that this compressor doesn't have")
+    if n_qty:
+        parts.append(f"explains {_plural(n_qty, 'quantity difference')}")
+    return ("This " + " and ".join(parts) + ".") if parts else ""
+
+
+def _no_rule(key: str, groups: list, s: _Sap) -> Correction:
+    first = groups[0]
+    if first.kind == order_issues.KIND_PHANTOM:
+        return Correction(
+            NO_RULE, key,
+            f"{s.bom()} → {s.where(first.line_id) or 'phantom'}: phantom {first.number} '{first.description}' "
+            f"is for model {first.model}. "
+            + ("Give it a selection rule so only that model gets it, or remove it." if s.cs12
+               else "Remove it from this order, and check why it was put on it."),
+            f"This group is for another model ({first.model}); its parts don't belong to this compressor.", "High")
+    items = sorted({s.top_item(p.line_id) for p in groups} - {""})
+    where = _range(items) or "; ".join(s.where(p.line_id) for p in groups if s.where(p.line_id))
+    names = "; ".join(f"{p.number} '{p.description}'" for p in groups[:6]) + (" …" if len(groups) > 6 else "")
+    added = (f", added by change {first.change}" + (f" valid from {first.valid_from}" if first.valid_from else "")
+             if first.change else "")
+    look = "look in CS03 → item → OD column" if s.cs12 else "look in CS03"
+    what = (f"{s.bom()} ({look}) → {where}: {_plural(len(groups), 'group')}{added} ({names}). "
+            "Give each a selection rule (object dependency) so only its own model or variant gets it, or remove it.")
+    kinds = {p.kind for p in groups}
+    if kinds == {order_issues.KIND_VARIANT}:
+        why = "These groups are for this model but a different kind (e.g. reman), and have no rule, so every " \
+              "compressor built from this BOM gets them."
+    elif order_issues.KIND_VARIANT in kinds:
+        why = "These groups are for other models or a different kind (e.g. reman), and have no rule, so every " \
+              "compressor built from this BOM gets them."
+    else:
+        why = "These groups are for other models and have no rule, so every compressor built from this BOM gets them."
+    return Correction(NO_RULE, key, what, why, "High")
+
+
+def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
+    m_num, s_num = _s(m["Macola number"]), _s(sp["SAP number"])
+    mq, sq = _num(m["Macola qty"]), _num(sp["SAP qty"])
+    mu, su = _s(m["Macola unit"]).upper(), _s(sp["SAP unit"]).upper()
+    same_unit = mu == su or {mu, su} <= {"EA", "PC", "PCS"}
+    qty_differs = mq is not None and sq is not None and (not same_unit or abs(mq - sq) > 1e-9)
+    sap_ids = _ids(sp.get("SAP lines"))
+    first = ("Nothing to change if they are the same part: " if not qty_differs else "") + \
+        f"confirm SAP {s_num} is Macola {m_num} ('Cross-reference' sheet of the Details report)"
+    if qty_differs:
+        first += (f"; then {s.bom()} → {s.where(sap_ids[0]) if sap_ids else s_num}: change the quantity of {s_num} "
+                  f"from {sq:g} {su} to {mq:g} {mu}, or confirm SAP is right")
+    why = ("The same part has a different number in each system"
+           + (" (you confirmed the match)" if confirmed else " (suggested: same description)")
+           + (", and the quantities differ." if qty_differs else "."))
+    return Correction(RENUMBERED, f"RENUM:{m['Part']}:{sp['Part']}", first + ".", why,
+                      "High" if qty_differs else "Review")
+
+
+def _obsolete(r, s: _Sap) -> Correction:
+    status = r["Status"]
+    sap_ids = _ids(r.get("SAP lines"))
+    where = f"{s.bom()} → {s.where(sap_ids[0])}" if sap_ids else s.bom()
+    old = _s(r["SAP number"]) or _s(r["Macola number"])
+    note = _s(r.get("Note"))
+    if status == findings.SAP_OBSOLETE:
+        new = ""
+        if "Macola uses " in note:
+            new = note.split("Macola uses ", 1)[1].split(" ", 1)[0]
+        return Correction(
+            OBSOLETE, f"OBS:{r['Part']}",
+            f"{where}: replace {old} with {new or 'the Macola replacement'}, or confirm BITZER US keeps {old}.",
+            f"SAP uses a part Macola has made obsolete; Macola uses {new or 'a replacement'} instead.", "High")
+    if status == findings.OBS_NOT_COMPARED:
+        return Correction(
+            OBSOLETE, f"OBS-MACOLA:{r['Part']}",
+            f"Nothing to change in SAP: Macola still lists old part {old} next to its replacement "
+            f"({_s(r.get('Replaced by (from description)')) or 'see Evidence'}); only the replacement is compared.",
+            "The old part is marked replaced in Macola, so it is not expected in SAP.", "Review")
+    return Correction(
+        OBSOLETE, f"OBS:{r['Part']}",
+        f"{where}: check whether {old} is still needed; remove it if not.",
+        "Macola dropped this part and has no replacement for it on this BOM.", "Review")
+
+
+def _remaining(r, s: _Sap) -> Correction:
+    status = r["Status"]
+    m_num, s_num = _s(r["Macola number"]), _s(r["SAP number"])
+    desc = _s(r["Macola description"]) or _s(r["SAP description"])
+    sap_ids = _ids(r.get("SAP lines"))
+    where = s.where(sap_ids[0]) if sap_ids else ""
+    if status == MISSING_IN_SAP:
+        return Correction(
+            REMAINING, f"ONLY-MACOLA:{r['Part']}",
+            f"{s.bom()}: add {m_num} '{desc}', {_s(r['Macola qty'])} {_s(r['Macola unit'])} per compressor "
+            f"(Macola: {_s(r['Macola paths'])}), or confirm it isn't needed.",
+            "Macola has this part and SAP doesn't.", "High")
+    if status == MISSING_IN_MACOLA:
+        return Correction(
+            REMAINING, f"ONLY-SAP:{r['Part']}",
+            f"{s.bom()} → {where or s_num}: check why {s_num} '{desc}' is there; remove it or confirm it belongs.",
+            "SAP has this part and Macola doesn't.", "High")
+    if status == QTY_DIFFERS:
+        return Correction(
+            REMAINING, f"QTY:{r['Part']}",
+            f"{s.bom()} → {where or s_num}: change the quantity of {s_num or m_num} '{desc}' from "
+            f"{_s(r['SAP qty'])} {_s(r['SAP unit'])} to {_s(r['Macola qty'])} {_s(r['Macola unit'])} per "
+            "compressor, or confirm SAP is right.",
+            "The two systems have a different quantity of this part.", "High")
+    return Correction(
+        REMAINING, f"DIFF:{r['Part']}",
+        f"{s.bom()}{' → ' + where if where else ''}: check {m_num or s_num} '{desc}' ({status}).",
+        _s(r.get("Note")) or "The two systems differ on this part.", _s(r.get("Severity")) or "Review")
+
+
+def _read_back(current: list, previous: pd.DataFrame | None) -> list:
+    """Status and Notes from the previous Corrections sheet, by Key. Answered rows not found any more are
+    returned (listed at the bottom) so no answer is lost."""
+    if previous is None or previous.empty or "Key" not in previous:
+        return []
+    answers = {}
+    for _, p in previous.iterrows():
+        key = _s(p.get("Key"))
+        if key:
+            answers[key] = p
+    keys = set()
+    for c in current:
+        keys.add(c.key)
+        a = answers.get(c.key)
+        if a is not None:
+            c.status = _s(a.get("Status")) or OPEN
+            c.notes = _s(a.get("Notes"))
+    gone = []
+    for key, a in answers.items():
+        status, notes = _s(a.get("Status")), _s(a.get("Notes"))
+        if key in keys or not (notes or (status and status != OPEN)):
+            continue
+        what = _s(a.get("What to change in SAP"))
+        if not what.startswith(NO_LONGER_FOUND):
+            what = f"{NO_LONGER_FOUND} Was: {what}"
+        gone.append(Correction("", key, what, _s(a.get("Why")), "", status=status or OPEN, notes=notes))
+    return gone
+
+
+# ---------------------------------------------------------------- read back
+
+def read_sheet(path) -> pd.DataFrame | None:
+    """The Corrections sheet of a previous Corrections file as text (None when the file has none)."""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(Path(path), read_only=True, data_only=True)
+    try:
+        if SHEET not in wb.sheetnames:
+            return None
+        rows = list(wb[SHEET].iter_rows(values_only=True))
+    finally:
+        wb.close()
+    h = next((i for i, r in enumerate(rows) if r and _s(r[0]) == "#" and "Key" in [_s(v) for v in r]), None)
+    if h is None:
+        return None
+    header = [_s(v) for v in rows[h]]
+    body = [[_s(v) for v in r[:len(header)]] + [""] * (len(header) - len(r)) for r in rows[h + 1:]]
+    return pd.DataFrame([b for b in body if any(b)], columns=header)
+
+
+# ---------------------------------------------------------------- Excel
+
+WIDTHS = {"#": 6, "What to change in SAP": 70, "Why": 46, "Clears": 9, "Severity": 11, "Status": 14,
+          "Notes": 30, "Key": 24}
+EVIDENCE_WIDTHS = {"Correction #": 11, "Part number": 16, "Description": 34, "Macola qty": 11, "Macola unit": 9,
+                   "SAP qty": 11, "SAP unit": 9, "SAP path": 50, "Change number": 16, "Difference": 40}
+
+
+def file_name(model: str, today: _dt.date | None = None) -> str:
+    import re
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(model or "")).strip("-") or "BOM"
+    return f"{safe}_CORRECTIONS_{(today or _dt.date.today()).strftime('%Y-%m-%d')}.xlsx"
+
+
+def write_workbook(corr: Corrections, path) -> Path:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    from . import report as rp
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = SHEET
+    rp._title_band(ws, "One row per change to make in SAP, the one that clears the most differences first. "
+                       "The 'Evidence' sheet lists the lines each correction explains.", len(COLUMNS))
+    r = 3
+    for label, value in corr.info:
+        ws.cell(r, 1, label).font = Font(name=rp.FONT, size=10, bold=True)
+        ws.cell(r, 2, value)
+        r += 1
+    c = ws.cell(r, 1, corr.sentence)
+    c.font = Font(name=rp.FONT, size=12, bold=True, color=rp.TITLE_COLOR)
+    r += 2
+    header_row = r
+    for i, name in enumerate(COLUMNS, start=1):
+        rp._header_cell(ws.cell(header_row, i, name))
+    ws.row_dimensions[header_row].height = 30
+
+    ev = wb.create_sheet(EVIDENCE)
+    rp._title_band(ev, "For each correction #, the difference lines it explains. Quantities are per compressor.",
+                   len(EVIDENCE_COLUMNS))
+    eh = 3
+    for i, name in enumerate(EVIDENCE_COLUMNS, start=1):
+        rp._header_cell(ev.cell(eh, i, name))
+    ev.row_dimensions[eh].height = 30
+    first_ev: dict = {}
+    for c in corr.rows:
+        for line in c.lines:
+            ev.append([c.number] + [line.get(k, "") for k in EVIDENCE_COLUMNS[1:]])
+            first_ev.setdefault(c.number, ev.max_row)
+            for cell in ev[ev.max_row]:
+                cell.border = rp.BOX
+                cell.alignment = Alignment(vertical="top", wrap_text=False)
+
+    def put(c: Correction) -> None:
+        ws.append([c.number, c.what, c.why, c.clears if c.cause else "", c.severity, c.status, c.notes, c.key])
+        row = ws[ws.max_row]
+        for cell in row:
+            cell.border = rp.BOX
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 3, 7))
+        color = rp.SEVERITY_FILL.get(c.severity) if c.severity else None
+        if color:
+            row[COLUMNS.index("Severity")].fill = PatternFill("solid", fgColor=color)
+        row[COLUMNS.index("Key")].font = Font(name=rp.FONT, size=10, color="808080")
+        if c.number in first_ev:
+            link = row[COLUMNS.index("Clears")]
+            link.hyperlink = f"#'{EVIDENCE}'!A{first_ev[c.number]}"
+            link.font = Font(name=rp.FONT, size=10, color=rp.LINK_FONT_COLOR, underline="single")
+
+    def section(text: str) -> None:
+        ws.append([text])
+        ws.cell(ws.max_row, 1).font = Font(name=rp.FONT, size=11, bold=True)
+
+    for c in corr.corrections:
+        put(c)
+    if corr.remaining:
+        section(REMAINING_TITLE)
+        for c in corr.remaining:
+            put(c)
+    if corr.gone:
+        section("Answered earlier, not found in this run")
+        for c in corr.gone:
+            put(c)
+    ws.append([])
+    ws.append(["", f"{_plural(corr.matched, 'part')} match"
+               + (f" ({corr.converted} after a unit conversion from the Unit map)" if corr.converted else "") + "."])
+    ws.cell(ws.max_row, 2).font = Font(name=rp.FONT, size=11, bold=True, color=rp.BANNER_GREEN)
+    last = ws.max_row
+
+    col = get_column_letter(COLUMNS.index("Status") + 1)
+    dv = DataValidation(type="list", formula1='"' + ",".join(STATUS_CHOICES) + '"', allow_blank=True,
+                        showErrorMessage=True, errorTitle="Status", error="Choose Open, Done or Not an issue.")
+    ws.add_data_validation(dv)
+    dv.add(f"{col}{header_row + 1}:{col}{last + 100}")
+    for i, name in enumerate(COLUMNS, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = WIDTHS[name]
+    for i, name in enumerate(EVIDENCE_COLUMNS, start=1):
+        ev.column_dimensions[get_column_letter(i)].width = EVIDENCE_WIDTHS[name]
+        if name in ("Part number", "Change number"):
+            for row in ev.iter_rows(min_row=eh + 1, min_col=i, max_col=i):
+                row[0].number_format = "@"
+    ws.freeze_panes = f"A{header_row + 1}"
+    ws.print_title_rows = f"{header_row}:{header_row}"
+    ev.freeze_panes = f"A{eh + 1}"
+    if ev.max_row > eh:
+        ev.auto_filter.ref = f"A{eh}:{get_column_letter(len(EVIDENCE_COLUMNS))}{ev.max_row}"
+    ev.print_title_rows = f"{eh}:{eh}"
+
+    info = dict(corr.info)
+    head = f"{info.get('Model', '')} vs SAP {info.get('SAP material', '')}".strip()
+    logo = rp._logo_bytes()
+    for sheet in (ws, ev):
+        rp._print_setup(sheet, head, "Corrections", portrait=False)
+        rp._apply_font(sheet)
+        if logo:
+            rp._place_logo(sheet, logo)
+    wb.active = 0
+    wb.save(path)
+    return path

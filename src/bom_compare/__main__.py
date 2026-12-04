@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .pipeline import PipelineError, RunOptions, TwoDateOptions, run_full, run_two_dates, search_models
 from .report import NoSilentDropsError
+from .corrections import OUTPUT_BOTH, OUTPUT_CORRECTIONS
 from .units import DEFAULT_TOLERANCE
 
 EXIT_OK, EXIT_ERROR, EXIT_DROPPED = 0, 1, 2
@@ -41,6 +42,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--validated-by", default="",
                    help="Only after the plan 9.4 validation gate is signed off: name and date")
     p.add_argument("--out", type=Path, help="Output .xlsx file or folder (default: output\\)")
+    p.add_argument("--output", choices=[OUTPUT_CORRECTIONS, OUTPUT_BOTH], default=OUTPUT_CORRECTIONS,
+                   help="corrections = the Corrections workbook only (default); both = Corrections + details "
+                        "(the full report, written at --out)")
+    p.add_argument("--previous-corrections", type=Path, metavar="FILE",
+                   help="An earlier Corrections file whose Status / Notes you filled in (when --previous is a "
+                        "Details report)")
     cfg = p.add_argument_group("configuration (SAP configurable materials)")
     cfg.add_argument("--configurable", "--configurable-material", dest="configurable", default="",
                      metavar="MATERIAL", help="SAP configurable material (super BOM) of the family")
@@ -88,6 +95,7 @@ def main(argv=None) -> int:
             previous_report=args.previous, order_qty=args.order_qty, tolerance=args.tolerance,
             out=args.out, model=args.model, validated_by=args.validated_by, progress=print,
             configurable_material=args.configurable, configured_material=args.configured,
+            output=args.output, previous_corrections=args.previous_corrections,
         ))
     except NoSilentDropsError as e:
         print(f"STOPPED: an input line is missing from the output ({e}). No report written.")
@@ -96,7 +104,11 @@ def main(argv=None) -> int:
         print(f"ERROR: {e}")
         return EXIT_ERROR
 
-    print(f"Wrote {result.path}")
+    if result.details_path:
+        print(f"Wrote {result.details_path}")
+    if result.corrections_path:
+        print(f"Wrote {result.corrections_path}")
+        print(f"Summary: {result.corrections.sentence}")
     for label, value in result.run.run_info:
         if label.startswith(("Line check", "WARNING", "  ", "Validation")):
             print(f"{label}: {value}")

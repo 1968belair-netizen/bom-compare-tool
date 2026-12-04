@@ -941,7 +941,8 @@ def detect_other_model(macola, sap, equivalences=(), vocab: parttypes.Vocabulary
     descriptions = list(m_lines["description"]) if m_lines is not None and not m_lines.empty else None
     return order_issues.find_other_model_phantoms(
         sap.lines, own, items=getattr(sap, "items", None), macola_descriptions=descriptions,
-        master_bom=master, vocab=vocab or parttypes.default())
+        master_bom=master, vocab=vocab or parttypes.default(),
+        macola_parts=set(m_lines["part"].astype(str)) if m_lines is not None and not m_lines.empty else None)
 
 
 UNIT_CHANGE_NOTE = "Unit change across a phantom"

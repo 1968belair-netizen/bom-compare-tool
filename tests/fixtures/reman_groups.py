@@ -20,6 +20,7 @@ MATERIAL_DESC = "SYN 7QE-12-2XU-0D COMPRESSOR"
 CHANGE = "500000099826"
 CHANGE_DATE = dt.date(2026, 8, 1)
 CHANGE_TEXT = "08/01/2026"
+LATER_CHANGE, LATER_DATE = "500000099900", dt.date(2026, 9, 1)
 
 PISTON, ROD, SCREW, MOTOR = "80001100", "80001200", "80001300", "80002000"
 ROD_ASSY, CONROD = "80004000", "80004100"          # CS12 qty per parent: 2 x 1 = 2 per compressor
@@ -88,8 +89,10 @@ def items():
         c.item(1, "0070", "80007000", "Suction valve 2VC..7NC-12", phantom=True),
         c.item(2, "0010", RANGE_VALVE, "Suction valve"),
         # range outside 7QE-12 (V..T does not include Q): other-model group
-        c.item(1, "0080", "80008000", "Gasket set 7VE-7 TO 7TE-12", phantom=True),
-        c.item(2, "0010", "80008100", "Gasket"),
+        # added after the original load (groups from the original load are never flagged, jacob 2026-12-04)
+        c.item(1, "0080", "80008000", "Gasket set 7VE-7 TO 7TE-12", phantom=True, chg=LATER_CHANGE,
+               vfrom=LATER_DATE),
+        c.item(2, "0010", "80008100", "Gasket", chg=LATER_CHANGE, vfrom=LATER_DATE),
         c.item(1, "0090", LABEL_S, "label,warning  hot"),
     ]
     return (own

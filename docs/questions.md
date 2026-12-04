@@ -9,6 +9,16 @@ When jacob approves an entry, it moves to `docs/decisions.md`.
 
 ## C. Excel report and pipeline
 
+**C6. Correction # on the Details workbook.** Jacob's note allows the Details lines to reference their correction #.
+Options: (a) leave the Details workbook exactly as today; (b) add a "Correction #" column to 'Parts compared' and
+'Discrepancies'. **Recommended: (a) for now** (Details unchanged, the validation goldens stay the same); (b) once the
+Corrections layout is approved. Went with (a).
+
+**C7. Overriding the "original load" rule.** Groups from the original BOM load are never classified as other-model
+or variant "unless Jacob overrides". Options: (a) an editable 'Classify as other-model' list (group number) read back
+from the previous report; (b) a Run info setting naming the change numbers to judge. **Recommended: (a)**, same
+pattern as 'US-specific parts'. Not built yet; went with no override.
+
 ## D. Windows form and packaging
 
 **D6. Form style details from RMA Tools that this thread could not see.**

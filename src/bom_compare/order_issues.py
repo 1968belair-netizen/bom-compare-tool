@@ -246,14 +246,39 @@ def _item_info(items) -> dict:
     return out
 
 
+def base_load_change(info: dict) -> str:
+    """The change number of the BOM's original load: the one with the earliest valid-from date, when the BOM
+    has at least two change numbers with dates ('' otherwise). E.g. 500000037576 (07/01/2026) on the 4PE-12
+    family BOM, before 500000037826 (08/01/2026) added the reman groups."""
+    import datetime as _dt
+    dated = {}
+    for change, valid, _od in info.values():
+        if not change or not valid:
+            continue
+        try:
+            d = _dt.datetime.strptime(valid, "%m/%d/%Y").date()
+        except ValueError:
+            continue
+        dated[change] = min(d, dated.get(change, d))
+    if len(dated) < 2:
+        return ""
+    return min(dated, key=lambda c: (dated[c], c))
+
+
 def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, macola_descriptions=None,
-                              master_bom: bool = False, vocab=None) -> list[OtherModelPhantom]:
+                              master_bom: bool = False, vocab=None, macola_parts=None) -> list[OtherModelPhantom]:
     """Top-most SAP groups naming only other models (and, on a master BOM, this model's variant
     groups), with every line under them.
 
     A group is a phantom or any line with components under it (jacob 2026-12-04: special
     procurement 50 is not needed). items: CS12 item table (change number, valid-from, object
     dependency). macola_descriptions: this model's Macola descriptions (variant check, rule 2).
+
+    Never flagged (jacob 2026-12-04, 4PE-12 rerun: 34362021 'Motor fixing 4VC-10.2,4PC-10.2,4NC-20.' is
+    Macola group 343620-21 on this model):
+    - a group whose number (matching key) is on this model's Macola BOM (macola_parts): compared normally;
+    - on a master BOM, a group from the original load (base_load_change): only groups added later without
+      selection rules are flagged.
     """
     if not own or sap_lines.empty:
         return []
@@ -264,6 +289,14 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
             kids.setdefault(int(p), []).append(int(r["line_id"]))
     info = _item_info(items)
     own_first = sorted(own)[0]
+    on_macola = {str(k) for k in (macola_parts or ())}
+    base = base_load_change(info) if master_bom else ""
+
+    def kept(r) -> bool:
+        """True when this group is never classified (same group on Macola, or from the original load)."""
+        if str(r["part"]) in on_macola:
+            return True
+        return bool(base) and info.get(int(r["line_id"]), ("", "", False))[0] == base
 
     def subtree_of(lid):
         out, stack = set(), [lid]
@@ -290,7 +323,7 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
     own_candidates = []
     for _, r in rows:
         lid = int(r["line_id"])
-        if not is_group[lid] or lid in covered:
+        if not is_group[lid] or lid in covered or kept(r):
             continue
         keys = model_keys(r["description"], digit)
         ranges = model_ranges(r["description"])
@@ -312,7 +345,7 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
         known = macola_words(macola_descriptions, vocab)
         for r, keys in own_candidates:
             lid = int(r["line_id"])
-            if lid in covered or info.get(lid, ("", "", False))[2]:
+            if lid in covered or info.get(lid, ("", "", False))[2] or kept(r):
                 continue
             if kind_text(r["description"]) not in other_kinds:
                 continue
@@ -336,7 +369,7 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
             lid = int(r["line_id"])
             change, valid, od = info.get(lid, ("", "", False))
             words = signature.get((change, valid))
-            if lid in covered or od or not words or not (kind_words(r["description"]) & words):
+            if lid in covered or od or not words or not (kind_words(r["description"]) & words) or kept(r):
                 continue
             keys = model_keys(r["description"], digit)
             ranges = model_ranges(r["description"])

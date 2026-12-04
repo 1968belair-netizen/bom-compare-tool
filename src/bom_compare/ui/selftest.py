@@ -52,7 +52,7 @@ def run_self_test(out_folder: Path | None = None) -> tuple[bool, list[str]]:
 
         values = controller.FormValues(
             source=controller.SOURCE_FILE, macola_file=str(macola_path), sap_file=str(sap_path),
-            as_of="", out_folder=str(out_folder),
+            as_of="", out_folder=str(out_folder), output="both",  # both workbooks, so both are checked
         )
         opts = controller.build_options(values)
         worker = controller.Worker()  # same thread path as the form
@@ -74,8 +74,12 @@ def run_self_test(out_folder: Path | None = None) -> tuple[bool, list[str]]:
             missing = EXPECTED_SHEETS - sheets
             log.append(f"Report: {report}")
             log.append(f"Sheets: {', '.join(sorted(sheets))}")
+            corr = sorted(report.parent.glob("*_CORRECTIONS_*.xlsx"))
+            log.append(f"Corrections: {corr[-1] if corr else 'not written'}")
             if missing:
                 log.append(f"FAILED: missing sheets {sorted(missing)}")
+            elif not corr:
+                log.append("FAILED: no Corrections workbook written")
             else:
                 ok = True
                 log.append("PASSED")

@@ -50,6 +50,7 @@ class BomCompareForm(ttk.Frame):
         self.order_qty = tk.StringVar(value="")
         self.configurable = tk.StringVar(value="")
         self.configured = tk.StringVar(value="")
+        self.output = tk.StringVar(value="corrections")  # Corrections only (default) / Corrections + details
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
@@ -177,10 +178,17 @@ class BomCompareForm(ttk.Frame):
 
         self.b_compare = ttk.Button(self, text="Compare  (read-only, nothing is changed)", style="Primary.TButton",
                                     command=self.on_compare)
-        self.b_compare.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 2))
+        self.b_compare.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(8, 2))
+        # on the Compare row, so the form still fits a 768-pixel-high screen
+        choice = ttk.Frame(self)
+        choice.grid(row=row, column=1, columnspan=2, sticky="e", padx=6, pady=(8, 2))
+        ttk.Radiobutton(choice, text="Corrections only", value="corrections", variable=self.output).grid(
+            row=0, column=0, sticky="w")
+        ttk.Radiobutton(choice, text="Corrections + details", value="both", variable=self.output).grid(
+            row=0, column=1, sticky="w", padx=(8, 0))
         row += 1
 
-        row = self._step(row, "STEP 3: Result  (an Excel report; start with its Summary sheet)")
+        row = self._step(row, "STEP 3: Result  (the Corrections workbook; details on request)")
         self.details = tk.Text(self, height=3, wrap="word", state="disabled", bd=1, relief="solid",
                                highlightthickness=0)
         self.details.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)
@@ -262,6 +270,7 @@ class BomCompareForm(ttk.Frame):
             sap_file=self.sap_file.get(), as_of=self.as_of.get(), previous_report=self.previous.get(),
             order_qty=self.order_qty.get(), out_folder=self.out_folder.get(),
             configurable_material=self.configurable.get(), configured_material=self.configured.get(),
+            output=self.output.get(),
         )
 
     # ------------------------------------------------------------ actions

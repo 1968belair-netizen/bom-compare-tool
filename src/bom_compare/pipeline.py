@@ -6,7 +6,11 @@
 Steps: load Macola (live read-only SQL or a saved query result) -> load the SAP
 export -> read the previous report's editable sheets (Unit map, Cross-reference,
 Overrides) -> Layer 1 + Layer 2 (when built) -> no-silent-drops check -> Excel.
-No subprocess is used anywhere.
+
+Output (jacob 2026-12-04): the Corrections workbook "<model>_CORRECTIONS_<date>.xlsx" (corrections.py),
+and with output "both" also the Details workbook (today's report, at `out`). With "Corrections only" the
+Details workbook is still written, to a temporary folder, so the line check (plan 9.4.4) runs on it, and
+then deleted. No subprocess is used anywhere.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import configuration, cs12_compare, cs12_loader, order_issues, raw_sheets
+from . import configuration, corrections, cs12_compare, cs12_loader, order_issues, raw_sheets
 from .cs12_loader import is_cs12_file, load_cs12_file
 from .macola_loader import load_macola_frame
 from . import parttypes
@@ -55,22 +59,31 @@ class RunOptions:
     progress: Callable[[str], None] | None = None  # e.g. the form's status line
     configurable_material: str = ""  # SAP configurable material (super BOM) of the family, e.g. from the form
     configured_material: str = ""  # SAP configured material (variant) for this Macola model
+    # "both" = Corrections + details (the API default, so callers keep getting the Details workbook at `out`);
+    # the form and the command line default to "corrections" (Corrections only)
+    output: str = corrections.OUTPUT_BOTH
+    previous_corrections: Path | str | None = None  # earlier Corrections file (Status / Notes read back)
 
 
 @dataclass
 class RunResult:
-    path: Path
+    path: Path  # the Details workbook when written, else the Corrections workbook
     run: ComparisonRun
+    corrections_path: Path | None = None
+    details_path: Path | None = None
+    corrections: corrections.Corrections | None = None
 
 
 def run(opts: RunOptions) -> Path:
-    """Run one comparison and write the workbook. Returns the workbook path."""
+    """Run one comparison and write the workbook(s). Returns the main workbook path (see RunResult.path)."""
     return run_full(opts).path
 
 
 def run_full(opts: RunOptions) -> RunResult:
     say = opts.progress or (lambda _msg: None)
     as_of = parse_date(opts.as_of) if opts.as_of else None
+    if opts.output not in (corrections.OUTPUT_CORRECTIONS, corrections.OUTPUT_BOTH):
+        raise PipelineError(f"Output '{opts.output}' not understood: use 'corrections' or 'both'.")
 
     sap_file = _existing(opts.sap_file, "SAP export")
     if bool(opts.macola_file) == bool(opts.live_model):
@@ -141,20 +154,63 @@ def run_full(opts: RunOptions) -> RunResult:
         model_equivalences=equivalences, vocab=vocab, raw_sheets=raw_tabs, notices=status.notices,
     )
 
-    out = output_path(opts.out, model, sap.header)
-    say(f"Writing {out.name} ...")
+    say("Finding the corrections ...")
+    previous_corr = None
+    for prev in (opts.previous_report, opts.previous_corrections):
+        if prev and previous_corr is None:
+            try:
+                previous_corr = corrections.read_sheet(_existing(prev, "previous Corrections file"))
+            except PipelineError:
+                raise
+            except Exception as e:  # noqa: BLE001 - shown to the user
+                raise PipelineError(f"Can't read the previous Corrections file {Path(prev).name}: {e}") from e
     try:
-        path = write_workbook(result, out)
+        corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches)
+    except corrections.CorrectionsError as e:
+        raise PipelineError(f"Corrections check failed, a difference is not explained exactly once: {e}") from e
+
+    out = output_path(opts.out, model, sap.header)
+    both = opts.output == corrections.OUTPUT_BOTH
+    tmp = None
+    if both:
+        details = out
+    else:
+        import tempfile
+        tmp = tempfile.TemporaryDirectory(prefix="bomcompare_")
+        details = Path(tmp.name) / out.name
+    try:
+        say(f"Writing {details.name} ..." if both else "Writing the details for the line check ...")
+        try:
+            path = write_workbook(result, details)
+        except PermissionError as e:
+            raise PipelineError(f"Can't write {details}. Is it open in Excel? Close it and try again.") from e
+        say("Checking that every line is in the report ...")
+        check = check_workbook_lines(path, macola, sap)  # plan 9.4.4, read back independently of report.py
+        if not check.ok:
+            failed = "; ".join(f"{c}: {d}" for c, r, d in check.checks if r == "FAIL")
+            raise PipelineError(f"Line check failed, the report is not complete (plan 9.4.4): {failed}. "
+                                f"Do not use {path.name}.")
+    finally:
+        if tmp is not None:
+            tmp.cleanup()
+    corr_path = corrections_path(out, model)
+    say(f"Writing {corr_path.name} ...")
+    try:
+        corrections.write_workbook(corr, corr_path)
     except PermissionError as e:
-        raise PipelineError(f"Can't write {out}. Is it open in Excel? Close it and try again.") from e
-    say("Checking that every line is in the report ...")
-    check = check_workbook_lines(path, macola, sap)  # plan 9.4.4, read back independently of report.py
-    if not check.ok:
-        failed = "; ".join(f"{c}: {d}" for c, r, d in check.checks if r == "FAIL")
-        raise PipelineError(f"Line check failed, the report is not complete (plan 9.4.4): {failed}. "
-                            f"Do not use {path.name}.")
+        raise PipelineError(f"Can't write {corr_path}. Is it open in Excel? Close it and try again.") from e
+    say(corr.sentence)
     say("Done.")
-    return RunResult(path=path, run=result)
+    return RunResult(path=path if both else corr_path, run=result, corrections_path=corr_path,
+                     details_path=path if both else None, corrections=corr)
+
+
+def corrections_path(out: Path, model: str) -> Path:
+    """<model>_CORRECTIONS_<date>.xlsx next to the Details workbook; a time is added if that name is taken."""
+    path = out.parent / corrections.file_name(model)
+    if path.exists():
+        path = path.with_name(f"{path.stem}_{_dt.datetime.now().strftime('%H%M%S')}.xlsx")
+    return path
 
 
 # ---------------------------------------------------------------- inputs

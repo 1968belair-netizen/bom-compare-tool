@@ -438,3 +438,39 @@ about 58 parts missing in Macola.
    Macola description word for word (spacing and case ignored; only when exactly one Macola part fits).
 
 Tests: `tests/test_model_groups.py`, synthetic fixture `tests/fixtures/reman_groups.py` (invented 7QE-12 family).
+
+## Corrections workbook (Jacob, 2026-12-04)
+
+The report listed symptoms, not causes. A short **Corrections** workbook is now the main output
+(`<model>_CORRECTIONS_<date>.xlsx`, `corrections.py`); today's report is the **Details** workbook, unchanged.
+
+1. **Difference lines** = every row of 'Parts compared' and 'Packaging (separate review)' that is not a Match or a
+   Converted match, plus every part line (no components) under an SAP group left out of the comparison (other-model
+   phantoms/groups, variant and reman groups without selection rule). Converted matches count as matching; the
+   "<n> parts match" row says how many needed a unit conversion.
+2. **Root-cause order** (each line to at most one cause, first that fits): a. groups without selection rules (one
+   correction per change number that added them, one per group without a change number; their quantity rows too);
+   b. emptied phantoms (SAP phantom with no components where Macola has the parts under the same group number or the
+   Group-map pair); c. kits; d. renumbered parts (confirmed cross-reference or High-confidence suggestion, both rows);
+   e. packaging (one correction); f. superseded / obsolete (cases A/B, Macola old-and-replacement); g. unit problems
+   (one per part); h. everything left, listed one by one as "remaining for review".
+   The run stops if a difference line is not explained exactly once.
+3. **Sheets**: 'Corrections' (model, SAP material, date, tool version, validation status and the summary sentence on
+   top; columns #, What to change in SAP, Why, Clears, Severity, Status, Notes, **Key**; last row "<n> parts match")
+   and 'Evidence' (lines per correction #, with SAP path and change number). Sorted by Clears, then cause order.
+   Key is an added column: Status (Open / Done / Not an issue) and Notes are read back by it from the previous
+   Corrections file (pick it as the previous report, or `--previous-corrections` next to a Details report). An
+   answered correction that is not found any more stays at the bottom, "No longer found in this run".
+4. **Output option**: "Corrections only" (form and command-line default) / "Corrections + details". With
+   Corrections only, the Details workbook is still written to a temporary folder so the plan 9.4.4 line check runs,
+   then deleted. `RunOptions.output` defaults to "both" so existing callers keep the Details workbook at `out`.
+
+## Other-model false positive (Jacob, 2026-12-04, v0.9.6 rerun)
+
+34362021 "Motor fixing 4VC-10.2,4PC-10.2,4NC-20." was flagged as an other-model group, but Macola has the same group
+343620-21 on 4PE-12-2NU-0D, so its 5 parts showed falsely as missing in SAP. Rules (`order_issues`):
+- a group whose number (matching key) is on the compared model's Macola BOM is never classified as other-model or
+  variant; it is compared normally;
+- on a master BOM (CS12), groups from the original load are never classified: the original load is the change number
+  with the earliest valid-from date when the BOM has at least two dated change numbers (500000037576, 07/01/2026, on
+  the 4PE-12 BOM); only groups added later (e.g. 500000037826) are judged. Jacob's override: questions.md C7.

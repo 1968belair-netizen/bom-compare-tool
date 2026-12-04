@@ -16,13 +16,24 @@ def test_cli_end_to_end(tmp_path, capsys):
     sap_path, mac_path = _files(tmp_path)
     out = tmp_path / "report.xlsx"
     assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
-                 "--as-of", "2026-12-03", "--out", str(out)]) == 0
+                 "--as-of", "2026-12-03", "--out", str(out), "--output", "both"]) == 0
     printed = capsys.readouterr().out
     assert out.exists() and "Line check SAP: OK" in printed and "Not validated" in printed
     # second run reads the edited sheets back; the old option names still work
     for flag in ("--previous", "--crossref", "--unit-map"):
         assert main(["--sap", str(sap_path), "--macola", str(mac_path), flag, str(out),
-                     "--out", str(tmp_path / f"r{flag}.xlsx")]) == 0
+                     "--out", str(tmp_path / f"r{flag}.xlsx"), "--output", "both"]) == 0
+
+
+def test_cli_default_writes_corrections_only(tmp_path, capsys):
+    sap_path, mac_path = _files(tmp_path)
+    folder = tmp_path / "o"
+    assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
+                 "--out", str(folder)]) == 0
+    printed = capsys.readouterr().out
+    written = sorted(x.name for x in folder.iterdir())
+    assert len(written) == 1 and "_CORRECTIONS_" in written[0]
+    assert "Summary: " in printed and "Line check SAP: OK" in printed
 
 
 def test_cli_plain_errors(tmp_path, capsys):
