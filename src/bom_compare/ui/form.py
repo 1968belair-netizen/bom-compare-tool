@@ -162,10 +162,15 @@ class BomCompareForm(ttk.Frame):
         row += 1
         self._labeled(row, "SAP order qty (blank = from file)", self.order_qty, browse=None, width=8)
         row += 1
-        self._labeled(row, "SAP configurable material (super BOM, optional)", self.configurable, browse=None,
-                      width=20)
-        row += 1
-        self._labeled(row, "SAP configured material (variant, optional)", self.configured, browse=None, width=20)
+        # one row for both, so the form still fits a 768-pixel-high screen
+        ttk.Label(self, text="SAP configurable / configured material (optional)").grid(row=row, column=0,
+                                                                                     sticky="w", **PAD)
+        pair = ttk.Frame(self)
+        pair.grid(row=row, column=1, columnspan=2, sticky="w", **PAD)
+        ttk.Entry(pair, textvariable=self.configurable, width=16).grid(row=0, column=0, sticky="w")
+        ttk.Label(pair, text=" super BOM    ").grid(row=0, column=1, sticky="w")
+        ttk.Entry(pair, textvariable=self.configured, width=16).grid(row=0, column=2, sticky="w")
+        ttk.Label(pair, text=" variant").grid(row=0, column=3, sticky="w")
         row += 1
         self._labeled(row, "Output folder", self.out_folder, browse=self._pick_folder)
         row += 1
