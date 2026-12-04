@@ -5,7 +5,7 @@ Layout, top to bottom:
   2. As-of date (default today)
   3. SAP export file
   4. Optional previous report (cross-reference, overrides, unit map)
-  5. Order quantity and output folder
+  5. Order quantity, SAP configurable / configured material (optional) and output folder
   6. Compare / Open output folder, status line, details box
 """
 
@@ -48,6 +48,8 @@ class BomCompareForm(ttk.Frame):
         self.as_of = tk.StringVar(value=_dt.date.today().strftime("%Y-%m-%d"))
         self.previous = tk.StringVar()
         self.order_qty = tk.StringVar(value="")
+        self.configurable = tk.StringVar(value="")
+        self.configured = tk.StringVar(value="")
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
@@ -160,6 +162,11 @@ class BomCompareForm(ttk.Frame):
         row += 1
         self._labeled(row, "SAP order qty (blank = from file)", self.order_qty, browse=None, width=8)
         row += 1
+        self._labeled(row, "SAP configurable material (super BOM, optional)", self.configurable, browse=None,
+                      width=20)
+        row += 1
+        self._labeled(row, "SAP configured material (variant, optional)", self.configured, browse=None, width=20)
+        row += 1
         self._labeled(row, "Output folder", self.out_folder, browse=self._pick_folder)
         row += 1
 
@@ -249,6 +256,7 @@ class BomCompareForm(ttk.Frame):
             source=self.source.get(), live_model=self.selected_model(), macola_file=self.macola_file.get(),
             sap_file=self.sap_file.get(), as_of=self.as_of.get(), previous_report=self.previous.get(),
             order_qty=self.order_qty.get(), out_folder=self.out_folder.get(),
+            configurable_material=self.configurable.get(), configured_material=self.configured.get(),
         )
 
     # ------------------------------------------------------------ actions

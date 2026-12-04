@@ -286,6 +286,7 @@ class ComparisonRun:
     rejected: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=REJECTED_COLUMNS))
     sap_findings: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=sap_findings.COLUMNS))
     raw_sheets: list = field(default_factory=list)  # raw_sheets.RawSheet: Macola / SAP / SAP header as read
+    notices: list = field(default_factory=list)  # lines shown under the Summary banner (e.g. configurable explosion)
 
     def raw_for(self, source: str):
         """The raw tab of 'Macola' or 'SAP' input lines, or None."""
@@ -709,7 +710,8 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
                    extra_anomalies: list | None = None, unit_changes: dict | None = None,
                    crossref: pd.DataFrame | None = None, overrides: pd.DataFrame | None = None,
                    other_model: list | None = None, model_equivalences: list | None = None,
-                   vocab: parttypes.Vocabulary | None = None, raw_sheets: list | None = None) -> ComparisonRun:
+                   vocab: parttypes.Vocabulary | None = None, raw_sheets: list | None = None,
+                   notices: list | None = None) -> ComparisonRun:
     """Compare one Macola BOM with one SAP export. Stops (NoSilentDropsError) if a line goes missing.
 
     other_model: SAP phantoms of other models on the order (order_issues); found here when not given.
@@ -822,6 +824,7 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
         validation=validation, validated=validated, layer2_built=built, other_model=list(other_model),
         model_equivalences=list(model_equivalences), vocab=vocab, kits=refined.kits,
         packaging=packaging, us_specific=us_frame, rejected=rej_frame, raw_sheets=raw_tabs,
+        notices=list(notices or []),
     )
     run.summary = _summary_facts(run, macola, sap, as_of)
     run.sap_findings = sap_findings.build(run, previous_sheets.get(FINDINGS_SHEET),
@@ -1394,6 +1397,7 @@ def main_findings(run: ComparisonRun) -> list:
         return (f"; {n} of these {of} paired on 'Parts compared' with a Macola part "
                 f"(one row each, status '{findings.EMPTY_PAIR}')")
     kits = rows(st == findings.KIT_CONTENTS)
+    no_rule = anoms(sap_findings.OPTIONAL_NO_RULE)
     packaging = run.packaging
     packaging = packaging[packaging["Status"] != MATCH] if not packaging.empty else packaging
     obs_a, obs_b = rows(st == findings.SAP_OBSOLETE), rows(st.isin([findings.SAP_DROPPED, INACTIVE_IN_MACOLA]))
@@ -1420,6 +1424,7 @@ def main_findings(run: ComparisonRun) -> list:
          if not sharing.empty else ""),
         ("Empty phantoms on physical parts", "High", len(physical),
          parts(physical) + paired(pairs_physical, len(physical))),
+        ("Optional items without selection rule (every variant gets them)", "High", len(no_rule), parts(no_rule)),
         ("Kits: Macola group = one SAP kit (contents not in export)", "Review", len(kits), kit_text),
         (f"Packaging lines for separate review: {len(packaging)}", "Review", len(packaging), nums(packaging)),
         (findings.OBSOLETE_THEME, "High" if len(obs_a) else "Review", len(obs_a) + len(obs_b),
@@ -1480,6 +1485,11 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     banner.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws.row_dimensions[r].height = 30
     r += 1
+    for notice in run.notices:  # e.g. "All options listed; not what a variant gets." (configuration.py)
+        put(r, 1, notice, bold=True, fill=ORANGE, wrap=True)
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
+        ws.row_dimensions[r].height = 30
+        r += 1
 
     section("Main findings")
     table_header(["Finding", "Severity", "Count", "Examples (part numbers)"], merge_last=True)

@@ -21,7 +21,8 @@ from typing import Callable
 
 import pandas as pd
 
-from . import order_issues, raw_sheets
+from . import configuration, cs12_compare, order_issues, raw_sheets
+from .cs12_loader import is_cs12_file, load_cs12_file
 from .macola_loader import load_macola_frame
 from . import parttypes
 from .report import (ABBREVIATIONS, CROSSREF, FINDINGS_SHEET, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
@@ -52,6 +53,8 @@ class RunOptions:
     model: str = ""  # Macola model label when reading a saved file (default: from the SAP file name)
     validated_by: str = ""  # name + date once the plan 9.4 gate is signed off; blank = NOT VALIDATED
     progress: Callable[[str], None] | None = None  # e.g. the form's status line
+    configurable_material: str = ""  # SAP configurable material (super BOM) of the family, e.g. from the form
+    configured_material: str = ""  # SAP configured material (variant) for this Macola model
 
 
 @dataclass
@@ -74,7 +77,7 @@ def run_full(opts: RunOptions) -> RunResult:
         raise PipelineError("Give either a Macola file or a live Macola model, not both and not neither.")
 
     say("Reading the SAP export ...")
-    sap = load_sap_file(sap_file, order_qty=opts.order_qty)
+    sap = load_sap_any(sap_file, order_qty=opts.order_qty)
     model = opts.live_model or opts.model or sap.header.get("file_model", "")
 
     say("Reading Macola ...")
@@ -92,13 +95,19 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
-    if opts.order_qty is not None:
+    status = configuration.classify(sap, opts.configurable_material, opts.configured_material)
+    extra_info += status.info
+    if getattr(sap, "format", "") == "CS12":
+        base = sap.header.get("base_qty")
+        extra_info.append(("SAP quantities", f"CS12 Component quantity divided by Base Qty {base if base else 1:g}"))
+    elif opts.order_qty is not None:
         qty_source = "given by the user"
     elif sap.header.get("order_qty_header"):
         qty_source = "from the export's RawHeader sheet"
     else:
         qty_source = "default 1 (no RawHeader quantity found)"
-    extra_info.append(("SAP order quantity used", f"{sap.header.get('order_qty', '')} ({qty_source})"))
+    if getattr(sap, "format", "") != "CS12":
+        extra_info.append(("SAP order quantity used", f"{sap.header.get('order_qty', '')} ({qty_source})"))
     as_of = as_of or getattr(macola, "as_of", None)
     raw_tabs = _raw_tabs(macola, sap, opts, extra_info, as_of)
 
@@ -121,12 +130,13 @@ def run_full(opts: RunOptions) -> RunResult:
     l2 = _layer2(macola, sap, Path(opts.previous_report) if opts.previous_report else None, unit_map,
                  equivalences, vocab, rejected)
     extra_info += l2.notes
+    l2.anomalies = list(l2.anomalies or []) + configuration.optional_without_rule(sap, status, macola.lines)
     result = run_comparison(
         macola, sap, unit_map, as_of=as_of, part_matches=l2.part_matches, group_map=l2.group_map,
         previous_sheets=previous_sheets, extra_info=extra_info, validated_by=opts.validated_by,
         layer2_built=l2.group_map is not None, extra_anomalies=l2.anomalies, unit_changes=l2.unit_changes,
         crossref=l2.crossref, overrides=l2.overrides, other_model=l2.other_model,
-        model_equivalences=equivalences, vocab=vocab, raw_sheets=raw_tabs,
+        model_equivalences=equivalences, vocab=vocab, raw_sheets=raw_tabs, notices=status.notices,
     )
 
     out = output_path(opts.out, model, sap.header)
@@ -146,6 +156,72 @@ def run_full(opts: RunOptions) -> RunResult:
 
 
 # ---------------------------------------------------------------- inputs
+
+def load_sap_any(path: Path, order_qty: float | None = None):
+    """SAP input of either kind: a CS12 explosion (found by its 'Explosion level' header) or a
+    production-order export (RawData sheet)."""
+    if is_cs12_file(path):
+        try:
+            return load_cs12_file(path)
+        except ValueError as e:
+            raise PipelineError(f"Can't read the CS12 export {path.name}: {e}") from e
+    return load_sap_file(path, order_qty=order_qty)
+
+
+# ---------------------------------------------------------------- two-date CS12 comparison
+
+@dataclass
+class TwoDateOptions:
+    before_file: Path | str  # CS12 export, earlier explosion date (order is fixed by the dates when known)
+    after_file: Path | str  # CS12 export of the same material, later date (or after a correction)
+    before_date: _dt.date | str | None = None  # explosion dates; None = a date in the file name
+    after_date: _dt.date | str | None = None
+    configurable_material: str = ""
+    configured_material: str = ""
+    out: Path | str | None = None  # .xlsx or folder; None = output\SAP_<material>_CS12_<date>-vs-<date>_<time>.xlsx
+    progress: Callable[[str], None] | None = None
+
+
+def run_two_dates(opts: TwoDateOptions):
+    """Compare two CS12 exports of one material. Returns (workbook path, cs12_compare.DateComparison)."""
+    from .change_report import write_change_workbook
+
+    say = opts.progress or (lambda _msg: None)
+    files = [_existing(opts.before_file, "earlier CS12 export"), _existing(opts.after_file, "later CS12 export")]
+    boms = []
+    for f, d in zip(files, (opts.before_date, opts.after_date)):
+        if not is_cs12_file(f):
+            raise PipelineError(f"{f.name} is not a CS12 export (no 'Explosion level' column header found).")
+        say(f"Reading {f.name} ...")
+        try:
+            boms.append(load_cs12_file(f, as_of=parse_date(d) if d else None))
+        except ValueError as e:
+            raise PipelineError(f"Can't read the CS12 export {f.name}: {e}") from e
+    say("Comparing the two explosions ...")
+    try:
+        cmp = cs12_compare.compare_dates(boms[0], boms[1], opts.configurable_material, opts.configured_material)
+    except AssertionError as e:
+        raise PipelineError(f"Line check failed, the comparison is not complete: {e}") from e
+    material = cmp.after.material or cmp.before.material
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
+    d1, d2 = (_safe(cmp.before.header.get("explosion_date", "").replace("/", "")) or "before",
+              _safe(cmp.after.header.get("explosion_date", "").replace("/", "")) or "after")
+    name = f"SAP_{_safe(material) or 'material'}_CS12_{d1}-vs-{d2}_{stamp}.xlsx"
+    out = opts.out
+    if out is None:
+        out = DEFAULT_OUTPUT_DIR / name
+    else:
+        out = Path(out)
+        if out.suffix.lower() != ".xlsx":
+            out = out / name
+    say(f"Writing {out.name} ...")
+    try:
+        path = write_change_workbook(cmp, out, run_info=[("Files", f"{files[0].name}; {files[1].name}")])
+    except PermissionError as e:
+        raise PipelineError(f"Can't write {out}. Is it open in Excel? Close it and try again.") from e
+    say("Done.")
+    return path, cmp
+
 
 def _raw_tabs(macola, sap, opts: RunOptions, extra_info: list, as_of) -> list:
     """The raw source tabs: Macola query result, SAP sheet read, SAP RawHeader (when present)."""
