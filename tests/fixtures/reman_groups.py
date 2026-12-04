@@ -1,0 +1,72 @@
+"""Synthetic family BOM with model-named groups that are NOT procurement-50 phantoms (FAKE data).
+
+Structure copied from jacob's real finding (2026-12-04, 4PE-12-2NU-0D vs SAP 100035061): one change
+added a set of "Reman Housing <model>" groups to the family BOM, items 2390-2410, with Assembly = X,
+no special procurement 50 and no selection rule. Each holds a "Reman Housing R1 <model>" subgroup
+with pistons, rods, a valve plate and screws. One of them names the compared model itself.
+
+Model names (7QE-12, 7QE-14, 7RE-12), material, part and change numbers are invented.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import cs12_boms as c
+
+MODEL = "7QE-12-2XU-0D"  # the Macola model (synthetic)
+MATERIAL = "900000500"
+MATERIAL_DESC = "SYN 7QE-12-2XU-0D COMPRESSOR"
+CHANGE = "500000099826"
+CHANGE_DATE = dt.date(2026, 8, 1)
+CHANGE_TEXT = "08/01/2026"
+
+PISTON, ROD, SCREW, MOTOR = "80001100", "80001200", "80001300", "80002000"
+VALVE_PLATE, REMAN_SCREW = "80001400", "80001310"
+
+_N_GRP = {"pur_or_mfg": "M", "stocked_fg": "N"}
+
+# Macola: own housing group (HSG = housing via the Abbreviations sheet), motor, a valve with qty 2
+MACOLA_TREE = [
+    (1, "80001000", "GRP,HSG,7QE-12", "", 1, "EA", _N_GRP),
+    (2, PISTON, "PISTON", "", 4, "EA", {}),
+    (2, ROD, "ROD,CONNECTING", "", 4, "EA", {}),
+    (2, SCREW, "SCREW,CAP", "", 8, "EA", {}),
+    (1, MOTOR, "MOTOR", "", 1, "EA", {}),
+    (1, "80003000", "VALVE,SERVICE", "", 2, "EA", {}),
+]
+
+
+def _reman(no, top, sub, model, *, assembly=True):
+    """One 'Reman Housing <model>' group with its R1 subgroup, added by CHANGE."""
+    def it(level, item_no, part, desc, qty):
+        row = c.item(level, item_no, part, desc, qty=qty, chg=CHANGE, vfrom=CHANGE_DATE)
+        row["assembly"] = assembly and level < 3
+        return row
+    return [
+        it(1, no, top, f"Reman Housing {model}", 1),
+        it(2, "0010", sub, f"Reman Housing R1 {model}", 1),
+        it(3, "0010", PISTON, "Piston", 4),
+        it(3, "0020", ROD, "Connecting rod", 4),
+        it(3, "0030", VALVE_PLATE, "Valve plate", 1),
+        it(3, "0040", REMAN_SCREW, "Screw", 8),
+    ]
+
+
+def items():
+    own = [
+        c.item(1, "0010", "80001000", "Housing parts 7QE-12", phantom=True),
+        c.item(2, "0010", PISTON, "Piston", 4),
+        c.item(2, "0020", ROD, "Connecting rod", 4),
+        c.item(2, "0030", SCREW, "Screw", 8),
+        c.item(1, "0020", MOTOR, "Motor"),
+        c.item(1, "0030", "80003000", "Service valve", qty=3),  # a real quantity difference (3 vs 2)
+    ]
+    return (own
+            + _reman("2390", "300009966", "300009808", "7QE-14")
+            + _reman("2400", "300009967", "300009812", "7QE-12")   # this model, different kind: variant
+            + _reman("2410", "300009968", "300009816", "7RE-12"))
+
+
+def sap_rows(with_od=False):
+    return c.rows(MATERIAL, MATERIAL_DESC, items(), with_od=with_od)

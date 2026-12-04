@@ -445,7 +445,8 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
         # Lines under a phantom of another model on the SAP order are reported as one order-issue
         # finding per phantom instead of being compared. 'All lines' must mark whole phantom subtrees.
         other = {int(i) for i, role in zip(listed["Line"], listed.get("Role", [""] * len(listed)))
-                 if to_text(role).startswith("Other-model phantom")}
+                 if to_text(role).startswith(("Other-model phantom", "Other-model group",
+                                              "Variant group without selection rule"))}
         if other:
             parent = {int(r["line_id"]): (None if r["parent_line_id"] is None or pd.isna(r["parent_line_id"])
                                           else int(r["parent_line_id"])) for _, r in lines.iterrows()}
@@ -487,6 +488,13 @@ def check_workbook_lines(path, macola, sap) -> CheckResult:
             if not cell or not isinstance(qty, (int, float)) or "+" in to_text(row[unit_col]):
                 continue
             total = sum(qty_by_id.get(int(x), 0.0) for x in cell.split(","))
+            if name == "SAP" and to_text(row.get("Status", "")).startswith("Qty differs (explained by"):
+                # SAP qty includes the groups without selection rule (not compared, named in the note);
+                # their extra quantity is the Difference, so SAP qty - Difference = sum of the compared lines
+                try:
+                    total += float(row.get("Difference", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
             if not _same_qty(float(qty), total, 1e-9):
                 bad.append(f"{row['Part']} ({float(qty):g} vs {total:g})")
         res.add(f"{name}: Layer 1 qty = sum of its lines", not bad, f"{len(bad)} difference(s)" +

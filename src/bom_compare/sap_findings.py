@@ -34,6 +34,8 @@ NO_LONGER_FOUND = "No longer found in this run."
 # Themes, in the order they appear on the sheet
 OWN_EMPTY = "This model's own phantoms empty while other-model housings carry its parts"
 OTHER_MODEL = "Other-model phantom on the SAP order"
+OTHER_MODEL_GROUP = "Other-model group on the SAP BOM"  # order_issues.OTHER_MODEL_GROUP
+VARIANT_GROUP = "Variant group without selection rule"  # order_issues.VARIANT_GROUP
 EMPTY_PHYSICAL = "Empty phantoms on physical parts"
 KITS = "Kits single-part in SAP"
 OBSOLETE = findings.OBSOLETE_THEME
@@ -43,7 +45,7 @@ QUANTITY = "Quantity differences"
 UNITS = "Unit problems"
 ONE_SYSTEM = "Parts in one system only"
 PACKAGING = "Packaging for separate review"
-THEMES = [OWN_EMPTY, OTHER_MODEL, EMPTY_PHYSICAL, OPTIONAL_NO_RULE, KITS, OBSOLETE, DIFFERENT_TYPE, QUANTITY, UNITS, ONE_SYSTEM,
+THEMES = [OWN_EMPTY, OTHER_MODEL, OTHER_MODEL_GROUP, VARIANT_GROUP, EMPTY_PHYSICAL, OPTIONAL_NO_RULE, KITS, OBSOLETE, DIFFERENT_TYPE, QUANTITY, UNITS, ONE_SYSTEM,
           PACKAGING]
 
 
@@ -158,6 +160,8 @@ def issues(run) -> list:
     # other-model phantoms on the order (order issue) not already listed above
     shared_parts = set(sharing["Part"].astype(str)) if not sharing.empty else set()
     for p in run.other_model:
+        if p.without_rule:
+            continue
         if str(p.part) in shared_parts:
             continue
         out.append(_issue(
@@ -167,6 +171,32 @@ def issues(run) -> list:
             f"SAP order path: {paths.get('SAP', p.line_id)}",
             "Check why the other model's phantom is on this order; remove it from this BOM if it doesn't belong.",
             "High"))
+
+    # other-model groups and variant groups without selection rule (jacob 2026-12-04, no procurement 50)
+    for p in run.other_model:
+        if not p.without_rule:
+            continue
+        ev = [f"SAP group {p.number} '{p.description}' with {p.line_count} line(s), not compared",
+              f"SAP path: {paths.get('SAP', p.line_id)}"]
+        if p.change_text:
+            ev.append(p.change_text[0].upper() + p.change_text[1:])
+        if p.explained:
+            ev.append(f"Explains the quantity difference of {len(p.explained)} part(s): {', '.join(p.explained)}")
+        if p.kind == order_issues.KIND_VARIANT:
+            out.append(_issue(
+                VARIANT_GROUP, f"VARIANT:{match_key(p.part)}",
+                f"{order_issues.VARIANT_GROUP}: {p.description}. It is for this model but a different kind, and "
+                "has no selection rule, so every variant of this BOM gets it.",
+                "\n".join(ev),
+                "Add a selection condition (object dependency) so only the variants that need it get it, or "
+                "remove it from this BOM; test in QR3 with CU50 before PR3.", "High"))
+        else:
+            out.append(_issue(
+                OTHER_MODEL_GROUP, f"OTHER-GROUP:{match_key(p.part)}",
+                f"Group {p.number} '{p.description}' belongs to model {p.model}, not to this model, and has no "
+                "selection rule.",
+                "\n".join(ev),
+                "Add a selection condition so only that model gets it, or remove it from this BOM.", "High"))
 
     # 2. empty phantoms on physical parts
     for _, a in physical.drop_duplicates("Part").iterrows() if not physical.empty else []:

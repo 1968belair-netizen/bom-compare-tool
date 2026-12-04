@@ -15,6 +15,26 @@ spaces, dashes and the SAP suffix "K" (4HTE-15K = 4HTE-15). 4HTEU-15 is NOT
 "Model equivalences" table on the Run info sheet (empty by default, read back
 from the previous report). A phantom whose description names no model is never
 flagged.
+
+Groups without special procurement 50 (jacob 2026-12-04, real 4PE-12-2NU-0D vs SAP
+100035061): change 500000037826 added eight "Reman Housing <model>" groups to the family
+BOM with Assembly = X but no special procurement 50 and no selection rule. So the check
+no longer depends on procurement 50: ANY group or assembly (a phantom, or a line with
+components under it) whose description names a model is judged the same way.
+
+- Names only other models: "Other-model group on the SAP BOM" (one High finding per
+  group; a procurement-50 phantom keeps its old name "Other-model phantom (order issue)").
+- Names this model but is a different kind of group: "Variant group without selection
+  rule: <description>" (High). Only on a master / family BOM (CS12), where selection rules
+  exist; on a production order the order already picked the variant. "A different kind" =
+  all three of: (1) a group of the same kind (description without the model name, e.g.
+  "REMAN HOUSING") exists for another model on the BOM, so it is one of a per-model set;
+  (2) the description has a word that no Macola line of this model has (abbreviations
+  written out, e.g. HSG = housing), e.g. "Reman"; (3) the line has no object dependency
+  when the export shows one.
+Contents of both kinds stay out of the part comparison (line counts kept), and Layer 1
+quantity rows that match only because the groups were left out are relabelled
+"Qty differs (explained by <n> groups without rules)" (explain_quantities).
 """
 
 from __future__ import annotations
@@ -26,6 +46,12 @@ import pandas as pd
 
 OTHER_MODEL = "Other-model phantom (order issue)"
 OTHER_MODEL_MATCH = "Other-model phantom with contents matching this model's group"  # Layer 2, groups.py
+OTHER_MODEL_GROUP = "Other-model group on the SAP BOM"
+VARIANT_GROUP = "Variant group without selection rule"
+EXPLAINED_PREFIX = "Qty differs (explained by"
+KIND_PHANTOM, KIND_GROUP, KIND_VARIANT = "phantom", "group", "variant"
+# words that say nothing about the kind of group
+_KIND_STOP = {"GROUP", "GRP", "ASSY", "ASSEMBLY", "KIT", "SET", "FOR", "AND", "WITH", "THE", "PARTS", "PART"}
 
 MODEL_TOKEN = re.compile(r"(?<![A-Z0-9])(\d?\s?[A-Z]{2,5})\s*-\s*(\d{1,3})([A-Z]{0,3})(?![A-Z0-9])")
 
@@ -41,10 +67,37 @@ class OtherModelPhantom:
     description: str
     model: str  # the model name(s) found in the description
     line_ids: set = field(default_factory=set)  # the phantom and every line under it
+    kind: str = KIND_PHANTOM  # phantom (procurement 50), group (other model, not 50), variant (this model)
+    change: str = ""  # CS12 change number that added the line ('' when the export has none)
+    valid_from: str = ""  # CS12 valid-from date as text
+    explained: list = field(default_factory=list)  # parts whose quantity difference this group explains
 
     @property
     def line_count(self) -> int:
         return len(self.line_ids)
+
+    @property
+    def label(self) -> str:
+        """Finding type on 'Anomalies' / role on 'All lines'."""
+        return {KIND_GROUP: OTHER_MODEL_GROUP, KIND_VARIANT: VARIANT_GROUP}.get(self.kind, OTHER_MODEL)
+
+    @property
+    def finding(self) -> str:
+        """Finding text, e.g. 'Variant group without selection rule: Reman Housing 4PE-12'."""
+        if self.kind == KIND_VARIANT:
+            return f"{VARIANT_GROUP}: {self.description}"
+        return self.label
+
+    @property
+    def without_rule(self) -> bool:
+        """Group found without procurement 50 (other-model group or variant group)."""
+        return self.kind in (KIND_GROUP, KIND_VARIANT)
+
+    @property
+    def change_text(self) -> str:
+        if not self.change and not self.valid_from:
+            return ""
+        return f"added by change {self.change or '(no number)'} valid from {self.valid_from or '(no date)'}"
 
 
 def model_keys(text: str) -> list[tuple[str, str]]:
@@ -98,8 +151,49 @@ def equivalences_from_run_info(frame) -> list[tuple[str, str]]:
     return out
 
 
-def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set) -> list[OtherModelPhantom]:
-    """Top-most SAP phantoms naming only other models, with every line under them."""
+def kind_text(description: str) -> str:
+    """The description without its model names, upper case, single spaces: 'REMAN HOUSING R1'."""
+    t = MODEL_TOKEN.sub(" ", str(description or "").upper())
+    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", t).split())
+
+
+def kind_words(description: str) -> set:
+    """Words of 3+ letters that describe the kind of group (no model names, no generic words)."""
+    return {w for w in re.findall(r"[A-Z]{3,}", kind_text(description)) if w not in _KIND_STOP}
+
+
+def macola_words(descriptions, vocab=None) -> set:
+    """Every word of 3+ letters in the Macola descriptions, also with abbreviations written out."""
+    out: set = set()
+    for d in descriptions:
+        out |= set(re.findall(r"[A-Z]{3,}", str(d or "").upper()))
+        if vocab is not None:
+            out |= set(re.findall(r"[A-Z]{3,}", vocab.expand(d).upper()))
+    return out
+
+
+def _item_info(items) -> dict:
+    """line_id -> (change number, valid-from text, has object dependency) from a CS12 item table."""
+    if items is None or getattr(items, "empty", True):
+        return {}
+    out = {}
+    for r in items.itertuples(index=False):
+        vf = getattr(r, "valid_from", None)
+        vf_text = "" if vf is None or (isinstance(vf, float) and pd.isna(vf)) else (
+            vf.strftime("%m/%d/%Y") if hasattr(vf, "strftime") else str(vf))
+        out[int(r.line_id)] = (str(getattr(r, "change_from", "") or ""), vf_text, bool(getattr(r, "has_od", False)))
+    return out
+
+
+def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, macola_descriptions=None,
+                              master_bom: bool = False, vocab=None) -> list[OtherModelPhantom]:
+    """Top-most SAP groups naming only other models (and, on a master BOM, this model's variant
+    groups), with every line under them.
+
+    A group is a phantom or any line with components under it (jacob 2026-12-04: special
+    procurement 50 is not needed). items: CS12 item table (change number, valid-from, object
+    dependency). macola_descriptions: this model's Macola descriptions (variant check, rule 2).
+    """
     if not own or sap_lines.empty:
         return []
     kids: dict = {}
@@ -107,26 +201,59 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set) -> list[OtherMo
         p = r["parent_line_id"]
         if p is not None and not pd.isna(p):
             kids.setdefault(int(p), []).append(int(r["line_id"]))
-    found, covered = [], set()
-    for _, r in sap_lines.sort_values("line_id").iterrows():
-        lid = int(r["line_id"])
-        if not bool(r["is_phantom"]) or lid in covered:
-            continue
-        keys = model_keys(r["description"])
-        if not keys or any(k in own for k, _ in keys):
-            continue
-        subtree, stack = set(), [lid]
+    info = _item_info(items)
+
+    def subtree_of(lid):
+        out, stack = set(), [lid]
         while stack:
             cur = stack.pop()
-            subtree.add(cur)
+            out.add(cur)
             stack.extend(kids.get(cur, []))
-        covered |= subtree
-        found.append(OtherModelPhantom(
+        return out
+
+    def make(r, keys, kind, ids):
+        lid = int(r["line_id"])
+        change, valid, _od = info.get(lid, ("", "", False))
+        return OtherModelPhantom(
             line_id=lid, part=str(r["part"]),
             number=str(r.get("part_original", "") or r.get("part_raw", "") or r["part"]),
             description=str(r["description"]),
-            model=", ".join(dict.fromkeys(w for _, w in keys)), line_ids=subtree,
-        ))
+            model=", ".join(dict.fromkeys(w for _, w in keys)), line_ids=ids, kind=kind,
+            change=change, valid_from=valid)
+
+    rows = list(sap_lines.sort_values("line_id").iterrows())
+    is_group = {int(r["line_id"]): bool(r["is_phantom"]) or int(r["line_id"]) in kids for _, r in rows}
+    found, covered = [], set()
+    own_candidates = []
+    for _, r in rows:
+        lid = int(r["line_id"])
+        if not is_group[lid] or lid in covered:
+            continue
+        keys = model_keys(r["description"])
+        if not keys:
+            continue
+        if any(k in own for k, _ in keys):
+            own_candidates.append((r, keys))
+            continue
+        ids = subtree_of(lid)
+        covered |= ids
+        found.append(make(r, keys, KIND_PHANTOM if bool(r["is_phantom"]) else KIND_GROUP, ids))
+
+    if master_bom and macola_descriptions is not None and own_candidates:
+        other_kinds = {kind_text(p.description) for p in found}
+        known = macola_words(macola_descriptions, vocab)
+        for r, keys in own_candidates:
+            lid = int(r["line_id"])
+            if lid in covered or info.get(lid, ("", "", False))[2]:
+                continue
+            if kind_text(r["description"]) not in other_kinds:
+                continue
+            if not (kind_words(r["description"]) - known):
+                continue
+            ids = subtree_of(lid) - covered
+            covered |= ids
+            found.append(make(r, keys, KIND_VARIANT, ids))
+        found.sort(key=lambda p: p.line_id)
     return found
 
 
@@ -135,11 +262,104 @@ def other_model_line_ids(phantoms: list[OtherModelPhantom]) -> set:
 
 
 def anomalies(phantoms: list[OtherModelPhantom], sap_lines: pd.DataFrame) -> list[dict]:
-    """One High anomaly per other-model phantom."""
+    """One High anomaly per other-model phantom / group and per variant group without selection rule."""
     path = dict(zip(sap_lines["line_id"].astype(int), sap_lines["path"])) if not sap_lines.empty else {}
-    return [{
-        "source": "SAP", "type": OTHER_MODEL, "severity": "High", "part": p.part,
-        "description": p.description, "line_id": p.line_id,
-        "detail": (f"Model {p.model} on this order: {p.line_count} line(s) (the phantom and everything under it). "
-                   f"Not compared; listed on 'All lines' and 'Side by side'. Path {path.get(p.line_id, '')}"),
-    } for p in phantoms]
+    out = []
+    for p in phantoms:
+        if p.kind == KIND_PHANTOM:
+            detail = (f"Model {p.model} on this order: {p.line_count} line(s) (the phantom and everything under "
+                      f"it). Not compared; listed on 'All lines' and 'Side by side'.")
+        elif p.kind == KIND_GROUP:
+            detail = (f"Group for model {p.model} on this SAP BOM (no special procurement 50, no selection rule): "
+                      f"{p.line_count} line(s) (the group and everything under it). Not compared; listed on "
+                      "'All lines' and 'Side by side'.")
+        else:
+            detail = (f"Group for this model ({p.model}) but a different kind, with no selection rule, so every "
+                      f"variant gets it: {p.line_count} line(s) (the group and everything under it). Not "
+                      "compared; listed on 'All lines' and 'Side by side'.")
+        if p.change_text:
+            detail += f" {p.change_text[0].upper()}{p.change_text[1:]}."
+        if p.explained:
+            detail += (f" Explains the quantity difference of {len(p.explained)} part(s): "
+                       f"{', '.join(p.explained[:12])}{' …' if len(p.explained) > 12 else ''}.")
+        out.append({"source": "SAP", "type": p.finding, "severity": "High", "part": p.part,
+                    "description": p.description, "line_id": p.line_id,
+                    "detail": f"{detail} Path {path.get(p.line_id, '')}"})
+    return out
+
+
+def by_change(phantoms: list[OtherModelPhantom]) -> list[tuple[str, str, int]]:
+    """(change number, valid from, number of groups) for groups that carry a change number."""
+    counts: dict = {}
+    for p in phantoms:
+        if p.change:
+            counts[(p.change, p.valid_from)] = counts.get((p.change, p.valid_from), 0) + 1
+    return [(c, v, n) for (c, v), n in counts.items()]
+
+
+def explained_status(n: int) -> str:
+    return f"{EXPLAINED_PREFIX} {n} group{'s' if n != 1 else ''} without rules)"
+
+
+def is_explained(status) -> bool:
+    return str(status or "").startswith(EXPLAINED_PREFIX)
+
+
+def explain_quantities(layer1: pd.DataFrame, sap_lines: pd.DataFrame, phantoms: list[OtherModelPhantom],
+                       unit_map=None) -> pd.DataFrame:
+    """Relabel quantity rows fully explained by groups without rules (jacob 2026-12-04, item 4).
+
+    The groups' lines are left out of Layer 1, so a part they add to reads 'Match' there. With the
+    groups counted, SAP has more: Macola qty + the sum from the groups. Such a row becomes
+    "Qty differs (explained by <n> groups without rules)", SAP qty and Difference include the
+    groups, the note names them, and it is listed under the group findings instead of one by one
+    on 'Discrepancies'. Only same-unit rows (EA = PC) that matched without the groups qualify.
+    Fills p.explained. Procurement-50 phantoms (order issue) are not used here.
+    """
+    groups = [p for p in phantoms if p.without_rule]
+    if not groups or layer1.empty or sap_lines.empty:
+        return layer1
+    from .compare import MATCH
+    lines = sap_lines.set_index(sap_lines["line_id"].astype(int))
+    parents = set(sap_lines["parent_line_id"].dropna().astype(int))
+    per_part: dict = {}  # part -> {group index: (qty, unit, [line ids])}
+    for gi, p in enumerate(groups):
+        for lid in sorted(p.line_ids):
+            if lid in parents or lid not in lines.index:
+                continue
+            r = lines.loc[lid]
+            if bool(r.get("is_inactive", False)):
+                continue
+            q, u, ids = per_part.setdefault(str(r["part"]), {}).get(gi, (0.0, r["unit"], []))
+            per_part[str(r["part"])][gi] = (q + float(r["qty_extended"]), u, ids + [lid])
+    t = layer1.copy()
+
+    def same_unit(a, b):
+        a, b = str(a or "").upper(), str(b or "").upper()
+        return a == b or {a, b} <= {"EA", "PC", "PCS"}
+
+    for i, r in t.iterrows():
+        hit = per_part.get(str(r["Part"]))
+        if not hit or r["Status"] != MATCH:
+            continue
+        if not all(same_unit(u, r["SAP unit"]) for _q, u, _ids in hit.values()):
+            continue
+        extra = sum(q for q, _u, _ids in hit.values())
+        try:
+            sap_q = float(r["SAP qty"])
+            mac_q = float(r["Macola qty"])
+        except (TypeError, ValueError):
+            continue
+        t.at[i, "Status"] = explained_status(len(hit))
+        t.at[i, "Severity"] = "Review"
+        t.at[i, "SAP qty"] = round(sap_q + extra, 6)
+        t.at[i, "SAP qty in Macola unit"] = round(sap_q + extra, 6)
+        t.at[i, "Difference"] = round(sap_q + extra - mac_q, 6)
+        names = "; ".join(f"{groups[gi].number} '{groups[gi].description}' {q:g} (SAP line(s) "
+                          f"{', '.join(map(str, ids))})" for gi, (q, _u, ids) in hit.items())
+        note = (f"SAP has {extra:g} more in group(s) without selection rule: {names}. Without them SAP = "
+                f"{sap_q:g} = Macola.")
+        t.at[i, "Note"] = note + (" " + r["Note"] if r["Note"] else "")
+        for gi in hit:
+            groups[gi].explained.append(str(r["Macola number"] or r["SAP number"] or r["Part"]))
+    return t

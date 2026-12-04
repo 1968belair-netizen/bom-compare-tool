@@ -377,7 +377,7 @@ def _layer2(macola, sap, previous_report, unit_map, equivalences=(), vocab=None,
             sap.lines = ov_mod.apply_phantom_overrides(sap.lines, ov)
         out.overrides = ov.phantom
     # Lines under phantoms of other models on the order (order issue) are not matched either
-    out.other_model = detect_other_model(macola, sap, equivalences)
+    out.other_model = detect_other_model(macola, sap, equivalences, vocab)
     other_ids = order_issues.other_model_line_ids(out.other_model)
     sap_l2 = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     if matching is None or groups is None:
@@ -402,7 +402,10 @@ def _layer2(macola, sap, previous_report, unit_map, equivalences=(), vocab=None,
     if out.other_model and hasattr(groups, "other_model_group_matches"):
         # jacob 2026-12-03: other-model phantoms stay out of the comparison, but their contents are
         # still matched against this model's groups (a wrongly named housing phantom shows up here).
-        rows, found = groups.other_model_group_matches(macola.lines, sap.lines, out.other_model,
+        # variant groups are this model's own (a different kind): not matched as another model's housing
+        rows, found = groups.other_model_group_matches(macola.lines, sap.lines,
+                                                       [p for p in out.other_model
+                                                        if p.kind != order_issues.KIND_VARIANT],
                                                        out.part_matches, unit_map)
         if rows:
             out.group_map = pd.concat([pd.DataFrame(rows, columns=out.group_map.columns), out.group_map],

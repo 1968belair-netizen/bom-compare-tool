@@ -450,7 +450,8 @@ def other_model_group_matches(macola_lines: pd.DataFrame, sap_lines: pd.DataFram
             continue
         m = m_groups[mk]
         same = m.contents == contents
-        detail = (f"SAP phantom for model {p.model} (order issue, not compared). "
+        what = "phantom" if getattr(p, "kind", "phantom") == "phantom" else "group"
+        detail = (f"SAP {what} for model {p.model} (order issue, not compared). "
                   + (f"Contents identical to Macola group {m.number} ({_n_parts(m)})." if same
                      else f"{sim:.0%} of parts shared with Macola group {m.number}. " + _diff(m, s)))
         row = _row([m], [s], OTHER_MODEL_MATCH, detail)

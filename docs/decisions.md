@@ -368,3 +368,38 @@ QR3, then apply in PR3. One PR at a time, automerge.
    SAP_100036126_CS12_Jul-vs-Dec_comparison.xlsx: a separate later step, arranged by the coordinator.
 
 ### Phase B/C: design only (`docs/design_configuration.md`), not built until Jacob sends real exports.
+
+## Other-model and variant groups without procurement 50 (Jacob, 2026-12-04)
+
+### Finding (real run, 4PE-12-2NU-0D vs SAP 100035061, v0.9.4)
+The tool missed the main cause. Change 500000037826 (valid from 08/01/2026) added 8 groups to the family
+BOM with no selection rules: items 2390–2490, 300004966–300004973 "Reman Housing 4NE-14 / 4NE-20 / 4PE-12 /
+4PE-15 / 4TE-12 / 4TE-9 / 4VE-10 / 4VE-7", each holding a "Reman Housing R1 <model>" subgroup (300004808 …
+300004834) with pistons, rods, valve plates and screws. They have Assembly = X but no special procurement
+50, so v0.9.4 treated them as ordinary assemblies and reported their contents as 28 quantity differences and
+about 58 parts missing in Macola.
+
+### Rules (built in v0.9.5, `order_issues.py`)
+1. **No procurement 50 needed.** Any group or assembly (a phantom, or any line with components under it) whose
+   description names a model is checked against the compared model exactly like other-model phantoms (exact
+   model names, Model equivalences table). A leaf part naming a model is not a group and is not flagged.
+   Names only other models → **"Other-model group on the SAP BOM"**: one High finding per group, contents
+   moved out of Discrepancies, line counts kept. A procurement-50 phantom keeps its name "Other-model
+   phantom (order issue)".
+2. **Same model, different kind** → **"Variant group without selection rule: <description>"** (High), shown
+   separately, contents also moved out. Claude's rule for "different kind" (Jacob may refine it), all of:
+   - the SAP export is a master/family BOM (CS12); on a production order the order already chose the variant;
+   - the same kind of group (description without the model name, e.g. "REMAN HOUSING") exists on the BOM for
+     another model, so it is one of a per-model set;
+   - its description has a word no Macola line of this model has (abbreviations written out, HSG = housing),
+     e.g. "Reman";
+   - it has no object dependency when the export shows one.
+3. Each such finding shows the **change number and valid-from** of the group. Summary (Main findings, order
+   issues section) and Run info: **"Groups added by change <no.> on <date>: n"**.
+4. A Layer 1 quantity row that matches once the groups are left out (SAP minus groups = Macola, same unit,
+   EA = PC) is relabelled **"Qty differs (explained by <n> groups without rules)"** (Review). SAP qty and
+   Difference include the groups, the note names them, the group finding lists the parts, and the row is not
+   on Discrepancies or the Findings for SAP team quantity theme. Summary: "Quantity differences explained by
+   groups without rules". The line check accepts SAP qty − Difference = sum of the compared lines.
+5. Tests: `tests/test_model_groups.py` with the synthetic fixture `tests/fixtures/reman_groups.py`, which copies
+   the structure (three invented models, one change, Assembly = X, no procurement 50, R1 subgroups).

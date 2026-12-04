@@ -209,6 +209,8 @@ STATUS_FILL = {
     MISSING_IN_MACOLA: RED,
     INACTIVE_IN_MACOLA: RED,
     order_issues.OTHER_MODEL: GREY,
+    order_issues.OTHER_MODEL_GROUP: GREY,
+    order_issues.VARIANT_GROUP: GREY,
     GROUP_SAME: BLUE,
     TYPE_DIFFERS: YELLOW,
     GROUP_ONLY_MACOLA: ORANGE,
@@ -475,9 +477,10 @@ def build_side_by_side(macola: pd.DataFrame, sap: pd.DataFrame, layer1: pd.DataF
             if sid not in used and sid not in emitted_sap:
                 row = _side_row(None, s_by_id[sid], l1_status, l1_note)
                 if sid in other:
-                    row[SIDE_COLUMNS.index("Status")] = order_issues.OTHER_MODEL
-                    row[SIDE_COLUMNS.index("Note")] = (f"From phantom {other[sid].number} ({other[sid].model}); "
-                                                       "not compared.")
+                    row[SIDE_COLUMNS.index("Status")] = other[sid].label
+                    row[SIDE_COLUMNS.index("Note")] = (
+                        f"From {'phantom' if other[sid].kind == order_issues.KIND_PHANTOM else 'group'} "
+                        f"{other[sid].number} ({other[sid].model}); not compared.")
                 rows.append(row)
                 emitted_sap.add(sid)
             j += 1
@@ -587,7 +590,7 @@ def _all_lines(macola: pd.DataFrame, sap: pd.DataFrame, macola_inactive: set,
     for _, r in pd.concat([macola, sap], ignore_index=True).iterrows():
         inactive = r["source"] == "Macola" and int(r["line_id"]) in macola_inactive
         if r["source"] == "SAP" and int(r["line_id"]) in other:
-            role = f"{order_issues.OTHER_MODEL}: {other[int(r['line_id'])].model}"
+            role = f"{other[int(r['line_id'])].label}: {other[int(r['line_id'])].model}"
         elif inactive:
             role = "Inactive in Macola (not compared)"
         elif r["has_children"]:
@@ -721,12 +724,12 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     previous_sheets = previous_sheets or {}
     if model_equivalences is None:
         model_equivalences = order_issues.equivalences_from_run_info(previous_sheets.get(RUN_INFO))
-    if other_model is None:
-        other_model = detect_other_model(macola, sap, model_equivalences)
-    other_ids = order_issues.other_model_line_ids(other_model)
-    sap_compared = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     if vocab is None:
         vocab = parttypes.from_frames(previous_sheets.get(PART_TYPES), previous_sheets.get(ABBREVIATIONS))
+    if other_model is None:
+        other_model = detect_other_model(macola, sap, model_equivalences, vocab)
+    other_ids = order_issues.other_model_line_ids(other_model)
+    sap_compared = sap.lines[~sap.lines["line_id"].astype(int).isin(other_ids)]
     layer1_table = apply_unit_changes(compare_layer1(macola.lines, sap_compared, unit_map, vocab).table,
                                       unit_changes)
     ov_frame = overrides if overrides is not None else previous_sheets.get(OVERRIDES)
@@ -743,7 +746,13 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     packaging = full_layer1[is_pkg].copy().reset_index(drop=True)
     packaging.loc[packaging["Status"] != MATCH, "Severity"] = "Review"
     layer1_table = full_layer1[~is_pkg].reset_index(drop=True)
-    disc = layer1_table[layer1_table["Status"] != MATCH].reset_index(drop=True)
+    # jacob 2026-12-04: quantity rows explained by groups without selection rule are listed under those findings
+    for p in other_model:
+        p.explained = []
+    layer1_table = order_issues.explain_quantities(layer1_table, sap.lines, other_model, unit_map)
+    explained = layer1_table["Status"].map(order_issues.is_explained) if not layer1_table.empty else []
+    disc = layer1_table[(layer1_table["Status"] != MATCH) & ~pd.Series(explained, index=layer1_table.index,
+                                                                         dtype=bool)].reset_index(drop=True)
 
     anomalies = find_anomalies(pd.concat([macola.lines, sap.lines], ignore_index=True), other_ids)
     anomalies += sap.anomalies
@@ -789,9 +798,17 @@ def run_comparison(macola, sap, unit_map: UnitMap | None = None, *, as_of=None,
     info.append(("Packaging lines for separate review", len(packaging)))
     info.append(("Anomalies", len(anom)))
     info.append(("Inactive Macola lines (not compared)", len(inactive)))
-    info.append((f"{order_issues.OTHER_MODEL}s", len(other_model)))
-    info.append(("Lines moved out of Discrepancies", f"{len(other_ids)} SAP line(s) under other-model phantoms "
-                 "(order issue, one High finding per phantom on 'Anomalies')" if other_ids else "0"))
+    kinds = [p.kind for p in other_model]
+    info.append((f"{order_issues.OTHER_MODEL}s", kinds.count(order_issues.KIND_PHANTOM)))
+    info.append((f"{order_issues.OTHER_MODEL_GROUP} (no special procurement 50)", kinds.count(order_issues.KIND_GROUP)))
+    info.append((f"{order_issues.VARIANT_GROUP}", kinds.count(order_issues.KIND_VARIANT)))
+    for change, valid, n in order_issues.by_change(other_model):
+        info.append((f"Groups added by change {change} on {valid or '(no date)'}", n))
+    info.append(("Quantity differences explained by groups without rules",
+                 int(pd.Series(explained, dtype=bool).sum()) if len(explained) else 0))
+    info.append(("Lines moved out of Discrepancies", f"{len(other_ids)} SAP line(s) under other-model phantoms / "
+                 "groups and variant groups without selection rule (one High finding per group on 'Anomalies')"
+                 if other_ids else "0"))
     info += checks
     raw_tabs = list(raw_sheets) if raw_sheets is not None else default_raw_sheets(macola, sap)
     raw_check = raw_line_check(raw_tabs, macola, sap)
@@ -865,13 +882,19 @@ def raw_line_check(raw_tabs: list, macola, sap) -> tuple | None:
     return ("Line check raw tabs", ("OK: " if ok else "FAIL: ") + "; ".join(parts))
 
 
-def detect_other_model(macola, sap, equivalences=()) -> list:
-    """Other-model phantoms on the SAP order, judged against the Macola model, the SAP header text
-    and the user's model equivalences (exact model names only, jacob 2026-12-03)."""
+def detect_other_model(macola, sap, equivalences=(), vocab: parttypes.Vocabulary | None = None) -> list:
+    """Other-model phantoms and groups on the SAP BOM, judged against the Macola model, the SAP header
+    text and the user's model equivalences (exact model names only, jacob 2026-12-03). On a master BOM
+    (CS12) also this model's variant groups without selection rule (jacob 2026-12-04)."""
     hdr = sap.header
     own = order_issues.own_models(getattr(macola, "model", ""), hdr.get("material_description", ""),
                                   hdr.get("file_model", ""), equivalences=equivalences)
-    return order_issues.find_other_model_phantoms(sap.lines, own)
+    master = getattr(sap, "format", "") == "CS12" or hdr.get("format", "") == "CS12"
+    m_lines = getattr(macola, "lines", None)
+    descriptions = list(m_lines["description"]) if m_lines is not None and not m_lines.empty else None
+    return order_issues.find_other_model_phantoms(
+        sap.lines, own, items=getattr(sap, "items", None), macola_descriptions=descriptions,
+        master_bom=master, vocab=vocab or parttypes.default())
 
 
 UNIT_CHANGE_NOTE = "Unit change across a phantom"
@@ -1025,9 +1048,14 @@ def write_workbook(run: ComparisonRun, path) -> Path:
     _side_sheet(wb, run, guide[SIDE_BY_SIDE])
     moved = ""
     if run.other_model:
-        moved = (f" {run.other_model_line_count} SAP line(s) of {len(run.other_model)} other-model phantom(s) "
-                 f"were moved to 'Anomalies' as '{order_issues.OTHER_MODEL}' (one High finding per phantom): "
-                 "they belong to another model on the SAP order, not to this BOM.")
+        moved = (f" {run.other_model_line_count} SAP line(s) of {len(run.other_model)} other-model phantom(s) / "
+                 "group(s) and variant group(s) without selection rule were moved to 'Anomalies' (one High "
+                 "finding per group): they don't belong to this BOM as compared.")
+        n_expl = int(run.side_by_side["Status"].map(order_issues.is_explained).sum()) \
+            if not run.side_by_side.empty else 0
+        if n_expl:
+            moved += (f" {n_expl} quantity difference(s) fully explained by those groups are on 'Parts compared' "
+                      "as 'Qty differs (explained by …)', not listed here.")
     _table(wb, DISCREPANCIES, run.discrepancies, LAYER1_COLUMNS, guide[DISCREPANCIES] + moved, status_col="Status")
     _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
     _reason_choices(wb[PARTS], LAYER1_COLUMNS)
@@ -1205,6 +1233,8 @@ def _width(name: str, label: str) -> float:
 
 def _fill_for(status: str, severity: str | None = None):
     color = STATUS_FILL.get(status)
+    if color is None and order_issues.is_explained(status):
+        color = ORANGE
     if color is None and severity is not None:
         color = SEVERITY_FILL.get(severity)
     return PatternFill("solid", fgColor=color) if color else None
@@ -1416,7 +1446,21 @@ def main_findings(run: ComparisonRun) -> list:
         unit_examples.setdefault(p, p)
     unit_parts, unit_examples = set(unit_examples), list(unit_examples.values())
     kit_text = "; ".join(f"Macola {m} = SAP kit {s} ({n} part(s))" for m, s, n in run.kits if n)
+    groups_other = [p for p in run.other_model if p.kind == order_issues.KIND_GROUP]
+    groups_variant = [p for p in run.other_model if p.kind == order_issues.KIND_VARIANT]
+    explained = rows(st.map(order_issues.is_explained)) if not l1.empty else l1
+
+    def grp(ps, k=6):
+        vals = [f"{p.number} ({p.description})" for p in ps]
+        return "; ".join(vals[:k]) + (f" … (+{len(vals) - k})" if len(vals) > k else "")
+    by_change = [(f"Groups added by change {c} on {v or '(no date)'}: {n}", "High", n, "")
+                 for c, v, n in order_issues.by_change(groups_other + groups_variant)]
     return [
+        (f"{order_issues.OTHER_MODEL_GROUP} (no special procurement 50)", "High", len(groups_other),
+         grp(groups_other)),
+        (f"{order_issues.VARIANT_GROUP} (shown separately)", "High", len(groups_variant), grp(groups_variant)),
+        *by_change,
+        ("Quantity differences explained by groups without rules", "Review", len(explained), nums(explained)),
         ("This model's own phantoms empty in SAP", "Review", len(own_empty),
          parts(own_empty) + paired(pairs_own, len(own_empty))),
         ("   Shares its parts: other-model housings holding this model's group contents", "Review",
@@ -1572,20 +1616,26 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
     ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=ncol)
     r += 1
 
-    section("Order issues: phantoms of other models on the SAP order")
+    section("Order issues: other-model phantoms and groups, variant groups without selection rule")
     if not run.other_model:
         put(r, 1, "None found.", italic=True)
         r += 1
     else:
-        table_header(["SAP phantom", "Severity", "Lines", "Model", "Description"], merge_last=True)
+        table_header(["SAP group", "Severity", "Lines", "Model", "Finding", "Description / change"])
         for p in run.other_model:
             c = put(r, 1, p.number, fill=RED)
             c.number_format = "@"
             put(r, 2, "High", bold=True, fill=RED)
             put(r, 3, p.line_count, fill=RED)
             put(r, 4, p.model, fill=RED)
-            put(r, 5, p.description, fill=RED)
-            ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=ncol)
+            put(r, 5, p.label, fill=RED, wrap=True)
+            put(r, 6, "; ".join(x for x in (p.description, p.change_text,
+                                            f"explains {len(p.explained)} quantity difference(s)"
+                                            if p.explained else "") if x), fill=RED, wrap=True)
+            r += 1
+        for change, valid, n in order_issues.by_change(run.other_model):
+            put(r, 1, f"Groups added by change {change} on {valid or '(no date)'}: {n}", bold=True)
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncol)
             r += 1
         put(r, 1, "Each is one High finding on 'Anomalies'. Their lines are not compared and not counted "
                   "in 'Discrepancies'.", italic=True)
