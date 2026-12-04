@@ -20,7 +20,11 @@ goes to management before the validation gate (plan 9.4).
 4. Lists anomalies: empty phantoms, qty 0, "REPLACED BY", duplicate lines,
    repeated group types (e.g. 13 housings), group in one system vs single part in
    the other, unresolved SAP order paths.
-5. Writes one Excel workbook (sample with fake data:
+5. Also reads an SAP CS12 multilevel BOM export (found by its `Explosion level`
+   column; special procurement 50 = phantom), and compares two CS12 exports of one
+   material on different dates (lines ended / added / changed by change number,
+   "Phantom emptied by change"). It never writes to SAP or Macola.
+6. Writes one Excel workbook (sample with fake data:
    `docs/samples/sample_report_synthetic.xlsx`). Every input line is accounted
    for, and the run stops without writing a report if any line goes missing.
 
@@ -72,12 +76,18 @@ Each time:
    - Live Macola (laptop, no config file needed): `python -m bom_compare --sap local\<export>.xlsx --live-model 4HTE-15-2NU-0K --as-of 2026-12-03`
    - Find a model: `python -m bom_compare --search 4HTE`
    - Next run with your edits: add `--previous output\<last report>.xlsx`
+   - CS12 instead of a production order: `--sap local\<cs12 export>.xlsx`, and for a family's super BOM add
+     `--configurable <configurable material>` (and `--configured <variant>` when known)
+   - Two CS12 exports of one material: `python -m bom_compare --cs12-before local\<earlier>.xlsx --cs12-after local\<later>.xlsx`
+     (dates from the file names, or `--date-before 2026-07-15 --date-after 2026-12-04`)
 
 Options:
 
 | Option | Meaning |
 |---|---|
-| `--sap FILE` | SAP production-order export (RawData sheet) |
+| `--sap FILE` | SAP export: production order (RawData sheet) or CS12 multilevel BOM |
+| `--configurable MATERIAL` / `--configured MATERIAL` | SAP configurable material (super BOM) / configured material (variant) |
+| `--cs12-before FILE --cs12-after FILE` | Two-date comparison of two CS12 exports (no Macola) |
 | `--macola FILE` or `--live-model MODEL` | Macola source (one of the two) |
 | `--search PREFIX` | List Macola models starting with PREFIX, then stop |
 | `--model NAME` | Model name for the report (default: from the SAP file name) |

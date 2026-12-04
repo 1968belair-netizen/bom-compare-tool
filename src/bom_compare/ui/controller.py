@@ -32,6 +32,8 @@ class FormValues:
     previous_report: str = ""
     order_qty: str = ""                # blank = from the SAP file (RawHeader), else 1
     out_folder: str = ""
+    configurable_material: str = ""    # SAP configurable material (super BOM), optional
+    configured_material: str = ""      # SAP configured material (variant), optional
 
 
 class InputError(ValueError):
@@ -89,9 +91,17 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
     folder = Path(v.out_folder.strip()) if v.out_folder.strip() else default_out_folder()
     stamp = (now or _dt.datetime.now()).strftime("%Y%m%d_%H%M%S")
     out = folder / f"BOM_compare_{safe_name(label)}_{stamp}.xlsx"
+    extra = {}
+    fields = getattr(backend.RunOptions, "__dataclass_fields__", {})
+    for name in ("configurable_material", "configured_material"):
+        value = re.sub(r"\s+", "", getattr(v, name, "") or "")
+        if value and not value.isalnum():
+            raise InputError(f"The SAP {name.split('_')[0]} material '{value}' should be a material number.")
+        if name in fields:
+            extra[name] = value
     return backend.RunOptions(
         sap_file=sap, macola_file=macola_file, live_model=live_model, as_of=as_of,
-        previous_report=previous, order_qty=order_qty, out=out,
+        previous_report=previous, order_qty=order_qty, out=out, **extra,
     )
 
 

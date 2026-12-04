@@ -295,3 +295,76 @@ Built from it (v0.9.1):
   bottom as "No longer found in this run." so no answer is lost. For obsolete-part issues, a reason already given
   on 'Parts compared' fills Reason when this sheet has none.
 - Code: `sap_findings.py`; the sheet keeps its plain headers (it is an editable sheet).
+
+## Direction change: SAP super BOMs and variants (Jacob, 2026-12-04)
+
+The tool's purpose expands: help set up and verify SAP super BOMs and their variants (configured
+materials) against Macola, including class/characteristic mapping, and recommend correct changes.
+**The tool never writes to SAP.** It produces findings and proposed changes for people to approve, test in
+QR3, then apply in PR3. One PR at a time, automerge.
+
+### Facts (Jacob, 2026-12-04)
+- **100036126 (4HTE-15K)** is a configured material (material variant) allocated to configurable material
+  **100023199** "reciprocating comp., semi-hermetic CKHE4" (plant 6010, usage 1, alternative 1). Its BOM is
+  100023199's super BOM resolved by its characteristic values. CS03 on a configured material gives message
+  29076 ("BOM can only be displayed via configurable material").
+- **Change 500000037826** ("Update Piston BoM's in BUS", copied from SKZ, valid 08/01/2026, created 08/04/2026
+  by I00012, 3,143 objects) added items 2120–2230 to 100023199: 12 housing phantoms (D30/D34/D38/D41 ×
+  none/1xCRII/2xCRII) with **no object dependency** (OD unchecked), while items loaded 07/01/2026 by change
+  500000037576 (e.g. 2090–2110) have OD. The same change ended all items of 4HTE's own phantoms
+  30809143/30809169/30809163, replaced 36120403 with 36120401 and 38090213 with 38090201 (both obsolete in
+  Macola), and converted many German parts to BITZER US parts. Result: CS12 and production order 23534566
+  explode all 12 housings (12 housings, 48 pistons, 12 shafts per compressor).
+- A plain CS12 of a configurable material ignores configuration (lists every option); it is not "what gets built".
+- The SAP BOM setup is believed to be the same across all compressor families (configurable material + super
+  BOM + selection rules + configured materials).
+
+### SAP corrections in progress
+- **Material 100002305:** we are working with the SAP team to correct its master BOM. When Jacob sends
+  exports for 100002305, compare before and after the correction to verify the fix (two-date comparison:
+  `python -m bom_compare --cs12-before <before> --cs12-after <after>`).
+
+### Family-agnostic rules (apply to everything below)
+- No family, material number, characteristic name or value is hard-coded. A family is selected by its
+  configurable material number (e.g. 100023199 for CKHE4); everything else is read from exports or editable
+  tables. A test (`tests/test_cs12.py::test_no_family_hard_coded_in_new_modules`) checks the new modules.
+- Characteristics and values come from the family's class (loaded per family). The resolver and rule
+  recommender (phase B/C) work with whatever characteristics a family has.
+- Per-family "Model mapping" table (Macola model ↔ SAP configured material ↔ configurable material), editable
+  and read back via the previous report. Mappings are proposed automatically (description and part overlap)
+  for Jacob to confirm. (Phase B, see `docs/design_configuration.md`.)
+- Part types and abbreviations stay editable, with a per-family section allowed. Run info lists unmatched
+  description words per family. (Phase B.)
+- Non-configurable materials (no allocation to a configurable material) fall back to the simple BOM comparison.
+- Tests: a second synthetic family with different characteristic names (a screw family with "Volume ratio"
+  and "Slide valve") runs through the same code unchanged.
+
+### Phase A (built 2026-12-04)
+1. **CS12 loader** (`cs12_loader.py`) from the real export layout: header block rows 1–5 (Material,
+   Plant/Usage/Alt., Description, Base Qty, Reqd Qty), column headers on row 8 (Explosion level ... Sort
+   String). The header row is found by its "Explosion level" cell. Explosion level ".1", "..2" gives the
+   level; the tree is built from level order. Quantities are divided by Base Qty. Special procurement 50 =
+   phantom. `--sap` accepts a CS12 export as well as a production-order RawData export (detected
+   automatically). Rule 0: the sheet is copied as read, the rows from the header row down to
+   'SAP export (raw)' and the header block to 'SAP header (raw)'. Synthetic fixture `tests/fixtures/cs12_boms.py`
+   copies the exact layout.
+2. **Two-date comparison** (`cs12_compare.py`, `change_report.py`): two CS12 exports of the same material.
+   Lines ended, added, changed (and re-issued: same content, new item record) are matched by parent path +
+   item number, each with change number from/to and dates. Finding "Phantom emptied by change <no.> on
+   <date>" (High) when every item of a phantom ended on the same date by the same change. The Summary groups
+   everything by change number. The earlier explosion (date given, else a date in the file name) is "before".
+   Works for before/after checks of a correction (100002305). CLI: `--cs12-before`, `--cs12-after`,
+   `--date-before`, `--date-after`.
+3. **Configured vs configurable** (`configuration.py`): form fields and CLI `--configurable` / `--configured`.
+   A plain explosion of a configurable material (the export's material is the configurable material named, or
+   the export carries object dependencies) says on Run info and the Summary: "All options listed; not what a
+   variant gets."
+4. **Optional item without selection rule** (High): when the export has an object-dependency column, items on
+   the configurable material's own BOM (level 1) that look optional (a phantom, or one of several items of the
+   same type such as housings of different bores) and have no OD. Column mapping to be confirmed (questions.md
+   P4); synthetic fixture until a real export arrives. "Items only some Macola models use" needs several Macola
+   models of the family and is phase B; with one model the detail says whether this model uses the item.
+5. Laptop run on the two real CS12 exports of 100036126 (07/15/2026 and 12/04/2026), checked against
+   SAP_100036126_CS12_Jul-vs-Dec_comparison.xlsx: a separate later step, arranged by the coordinator.
+
+### Phase B/C: design only (`docs/design_configuration.md`), not built until Jacob sends real exports.

@@ -38,11 +38,12 @@ EMPTY_PHYSICAL = "Empty phantoms on physical parts"
 KITS = "Kits single-part in SAP"
 OBSOLETE = findings.OBSOLETE_THEME
 DIFFERENT_TYPE = "Different part type in the same position"
+OPTIONAL_NO_RULE = "Optional item without selection rule"  # configuration.OPTIONAL_NO_RULE
 QUANTITY = "Quantity differences"
 UNITS = "Unit problems"
 ONE_SYSTEM = "Parts in one system only"
 PACKAGING = "Packaging for separate review"
-THEMES = [OWN_EMPTY, OTHER_MODEL, EMPTY_PHYSICAL, KITS, OBSOLETE, DIFFERENT_TYPE, QUANTITY, UNITS, ONE_SYSTEM,
+THEMES = [OWN_EMPTY, OTHER_MODEL, EMPTY_PHYSICAL, OPTIONAL_NO_RULE, KITS, OBSOLETE, DIFFERENT_TYPE, QUANTITY, UNITS, ONE_SYSTEM,
           PACKAGING]
 
 
@@ -182,6 +183,16 @@ def issues(run) -> list:
             "\n".join(ev),
             "Add the physical part under the phantom in SAP (or put the part on the BOM instead of the phantom).",
             "High"))
+
+    # 2b. optional items on a configurable material's super BOM with no selection rule (jacob 2026-12-04)
+    for _, a in anoms(OPTIONAL_NO_RULE).iterrows() if not an.empty else []:
+        out.append(_issue(
+            OPTIONAL_NO_RULE, f"NORULE:{match_key(a['Part'])}",
+            f"{_s(a['Part'])} '{_s(a['Description'])}' looks optional but has no object dependency, so every "
+            "variant of the configurable material gets it.",
+            _s(a["Detail"]),
+            "Add a selection condition (object dependency) so only the variants that need it get it; "
+            "test in QR3 with CU50 before PR3.", "High"))
 
     # 3. kits: a Macola group is one part in SAP
     kit_rows = l1_rows(findings.KIT_CONTENTS)
