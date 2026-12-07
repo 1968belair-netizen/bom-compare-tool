@@ -78,9 +78,9 @@ CS12_COLUMNS = {
 }
 REQUIRED = ["level", "component", "qty"]
 
-# Object-dependency indicator column. Not in the CS12 layout jacob sent; a CS03 / CS12 export with
-# dependencies shown may carry one of these headers (column mapping to be confirmed, questions.md P4).
-OD_HEADERS = ("object dependency", "object dependencies", "obj. dependency", "obj.dep", "dependency",
+# Object-dependency indicator column. CS12 exports since 2026-12-07 end with "Assignment number" (the
+# object-dependency link; 0 or blank = no selection rule). Older exports without it still load.
+OD_HEADERS = ("assignment number", "object dependency", "object dependencies", "obj. dependency", "obj.dep", "dependency",
               "selection condition", "od")
 OD_NO = {"", "-", "N", "NO", "FALSE", "0"}  # anything else (X, a dependency name) = has a dependency
 
