@@ -28,7 +28,7 @@ def run(macola, sap):
 
 @pytest.fixture(autouse=True)
 def _no_local_model_list(monkeypatch):
-    """Tests never read a real model list from local\ (or config.local.ini) on the laptop."""
+    """Tests never read a real model list from the local folder (or config.local.ini) on the laptop."""
     from bom_compare import model_list
     monkeypatch.setattr(model_list, "_places", lambda: [])
 

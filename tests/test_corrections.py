@@ -34,8 +34,8 @@ def test_corrections_in_expected_order(tmp_path):
     got = [(x.cause, x.key, x.clears) for x in corr.corrections]
     assert got == [
         (corrections.NO_RULE, f"NO-RULE:CHANGE:{rg.CHANGE}", 16),  # 5 reman groups: 14 part lines + 2 qty rows
-        (corrections.RENUMBERED, f"RENUM:{rg.LABEL_M}:{rg.LABEL_S}", 2),
         (corrections.PACKAGING, "PACKAGING", 2),
+        (corrections.RENUMBERED, f"RENUM:{rg.LABEL_M}:{rg.LABEL_S}", 2),
         (corrections.NO_RULE, "OTHER-MODEL:80008000", 1),
     ]
     assert [(x.cause, x.key) for x in corr.remaining] == [(corrections.REMAINING, "QTY:80003000")]

@@ -225,6 +225,7 @@ STATUS_FILL = {
     findings.SAP_KIT: ORANGE,
     findings.REPLACEMENT_NOT_IN_SAP: ORANGE,
     findings.OBS_NOT_COMPARED: ORANGE,
+    findings.NESTED_IN_MACOLA: ORANGE,
 }
 SEVERITY_FILL = {"High": RED, "Review": ORANGE, "": GREEN}
 
@@ -254,6 +255,7 @@ STATUS_MEANING = {
     findings.SAP_KIT: "SAP kit that Macola has as a group (its parts: 'Inside SAP kit').",
     findings.REPLACEMENT_NOT_IN_SAP: "Macola's replacement part; SAP still uses the old part.",
     findings.OBS_NOT_COMPARED: "Old part replaced by another part on the same Macola BOM; only the new one is compared.",
+    findings.NESTED_IN_MACOLA: "In SAP at this level; Macola has it active deeper, inside one of its subassemblies.",
 }
 
 NOT_VALIDATED = "Not validated: not for management. The plan 9.4 validation gate has not been passed."

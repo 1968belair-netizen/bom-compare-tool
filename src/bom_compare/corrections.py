@@ -31,6 +31,7 @@ Nothing here changes the comparison: everything is read from the finished run.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,6 +57,7 @@ EVIDENCE_COLUMNS = ["Correction #", "Part number", "Description", "Macola qty", 
 STATUS_CHOICES = ["Open", "Done", "Not an issue"]
 OPEN, DONE = "Open", "Done"
 EXPORT_LABEL = "SAP export date"
+FAMILY_LABEL = "Family (rtg_no)"
 FIXED_PREFIX = "Fixed since "
 NO_LONGER_FOUND = "No longer found in this run."
 REMAINING_TITLE = "Remaining differences, one by one (review each)"
@@ -63,21 +65,30 @@ REMAINING_TITLE = "Remaining differences, one by one (review each)"
 # causes; ORDER is the assignment order (jacob's a-h, plus paint, group quantities and Macola leftovers,
 # from his review of the first Corrections file, 2026-12-04)
 NO_RULE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, REMAINING = "abcdefgh"
-PAINT, GROUP_QTY, NO_ACTION, DUPLICATE = "p", "q", "n", "u"
-ORDER = [NO_RULE, PAINT, DUPLICATE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, GROUP_QTY, NO_ACTION,
-         REMAINING]
+PAINT, GROUP_QTY, NO_ACTION, DUPLICATE, LEVEL, WRONG_VARIANT, SAP_GROUP = "p", "q", "n", "u", "l", "w", "s"
+ORDER = [NO_RULE, PAINT, DUPLICATE, WRONG_VARIANT, PACKAGING, NO_ACTION, EMPTIED, KIT, LEVEL, RENUMBERED, OBSOLETE,
+         UNITS, GROUP_QTY, SAP_GROUP, REMAINING]
 CAUSE_NAMES = {
     NO_RULE: "Group without selection rule", PAINT: "Paint", EMPTIED: "Emptied phantom", KIT: "Kit",
     RENUMBERED: "Renumbered part", PACKAGING: "Packaging", OBSOLETE: "Superseded / obsolete part",
     UNITS: "Unit problem", GROUP_QTY: "Quantities of one group", NO_ACTION: "No action (Macola leftover)",
-    REMAINING: "Individual difference", DUPLICATE: "Duplicate in SAP",
+    REMAINING: "Individual difference", DUPLICATE: "Duplicate in SAP", LEVEL: "Same part, other level",
+    WRONG_VARIANT: "Part for another variant", SAP_GROUP: "SAP-only group",
 }
 # Exact: follows from the part numbers and quantities of the two exports alone.
 # Judgment: the tool read descriptions or decided which rows belong together (jacob 2026-12-07, item e).
 CONFIDENCE = {
     NO_RULE: JUDGMENT, PAINT: JUDGMENT, DUPLICATE: EXACT, EMPTIED: EXACT, KIT: JUDGMENT, RENUMBERED: JUDGMENT,
     PACKAGING: JUDGMENT, OBSOLETE: EXACT, UNITS: EXACT, GROUP_QTY: EXACT, NO_ACTION: JUDGMENT, REMAINING: EXACT,
+    LEVEL: EXACT, WRONG_VARIANT: JUDGMENT, SAP_GROUP: EXACT,
 }
+MACOLA_PACKAGING_GROUP = re.compile(r"^\s*099-\d{4}-\d{2}")  # any line under a 099-xxxx-xx group (jacob, o)
+CO2 = re.compile(r"\bCO2\b", re.IGNORECASE)
+# Macola's in-house manufacturing steps are not BOM parts (jacob 2026-12-07, h): raw castings (RAW / RAW CSTG
+# in the description, or a number 5xxxxx-00) and machining labour (number ending -X, or MACH LBR)
+RAW_WORD = re.compile(r"\bRAW\b")
+RAW_NUMBER = re.compile(r"^5\d{5}-00$")
+MACHINING_WORDS = ("MACH LBR", "MACH LB ")
 NO_ACTION_TITLE = "No action needed (Macola leftovers)"
 INFO = "Info"
 COUNT_UNITS = {"EA", "PC", "PCS", "ST"}
@@ -108,6 +119,7 @@ class Correction:
     confidence: str = ""
     checked_by: str = ""
     since: str = ""  # New / Still open / Fixed since <date>, when a previous Corrections file is given
+    aliases: list = field(default_factory=list)  # keys this row had before a rule changed (read back by them too)
 
     def __post_init__(self):
         if not self.confidence and self.cause:
@@ -274,6 +286,30 @@ def _from_to(q_from, u_from, q_to, u_to) -> str:
     return f"from {_s(q_from)} {_s(u_from)} to {_s(q_to)} {_s(u_to)}"
 
 
+def manufacturing_step(number, description) -> str:
+    """'raw casting' / 'machining labour' when a Macola line is an in-house manufacturing step, else ''."""
+    num, desc = _s(number).upper(), " " + _s(description).upper() + " "
+    if desc.strip().endswith(" MACH LB") or any(w in desc for w in MACHINING_WORDS) or num.endswith("-X"):
+        return "machining labour"
+    if RAW_WORD.search(desc) or RAW_NUMBER.match(num):
+        return "raw casting"
+    return ""
+
+
+def _same_amount(q1, u1, q2, u2) -> bool:
+    """Same quantity, converting through the default Unit map (EA = PC, L <-> GA/GAL; KG never)."""
+    from .units import DEFAULT_TOLERANCE, UnitMap
+    a, b = _num(q1), _num(q2)
+    if a is None or b is None:
+        return False
+    if _same_unit(u1, u2):
+        return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+    conv = UnitMap().lookup(_s(u1), _s(u2))
+    if conv is None or not conv.factor:
+        return False
+    return abs(a * conv.factor - b) <= DEFAULT_TOLERANCE * max(abs(b), 1e-9)
+
+
 def _is_paint(r) -> bool:
     return "paint" in _s(r.get("Part type")).lower() or _s(r.get("Category")) == "Paint"
 
@@ -318,6 +354,21 @@ def _line_evidence(lid: int, sap: _Sap, group) -> dict:
         "Difference": f"In SAP only, under {group.number} '{group.description}' (no selection rule)"
         if group.without_rule else f"In SAP only, under other-model phantom {group.number}",
     }
+
+
+def _descendants(lines: pd.DataFrame, roots: set) -> set:
+    """Every line below the roots, at any depth."""
+    kids: dict = {}
+    for lid, p in zip(lines["line_id"].astype(int), lines["parent_line_id"]):
+        if p is not None and not pd.isna(p):
+            kids.setdefault(int(p), []).append(lid)
+    out, stack = set(), list(roots)
+    while stack:
+        for k in kids.get(stack.pop(), []):
+            if k not in out:
+                out.add(k)
+                stack.append(k)
+    return out
 
 
 def _descendant_leaves(lines: pd.DataFrame, roots: set) -> set:
@@ -404,6 +455,8 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
 
     m_lines = macola.lines
 
+    no_action_early: list = []
+
     # u. duplicates: the same SAP part under two different level-1 groups, more in total than Macola has
     # (jacob 2026-12-07, item c; replaces the part's kit row)
     other_ids = order_issues.other_model_line_ids(run.other_model)
@@ -419,6 +472,7 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         if not any(abs(s_qty - q - m_qty) < 1e-9 for q in per_group.values()):
             continue  # not a copy: no one group's quantity is the surplus (e.g. a screw 16 + 2 vs 17)
         c = _duplicate(key, lids, m_qty, s_qty, s, run.kits)
+        c.aliases = [f"KIT:{match_key(m)}:{key}" for m, sn, _n in run.kits if match_key(sn) == key]
         for i in free_rows(lambda r: str(r["Part"]) == key):
             take(c, ("L1", i), _row_evidence(rows[i], s))
         for m_num, s_num, _n in run.kits:
@@ -428,6 +482,179 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
                     take(c, ("L1", i), _row_evidence(rows[i], s))
         if c.ids:
             out.append(c)
+
+    # w. a part for another variant: a CO2 part (e.g. the CO2 instruction 500006994 in a bag group) on a
+    # compressor that isn't CO2 (jacob 2026-12-07, p). Before packaging, so it stays a real finding.
+    co2_model = bool(CO2.search(" ".join(_s(x) for x in (
+        sap.header.get("material_description", ""), run.summary.get("model", ""), context.get("description", "")))))
+    if not co2_model and not m_lines.empty:
+        co2_model = bool(m_lines["description"].astype(str).str.contains(r"\bMOD FOR CO2\b", regex=True).any())
+    if not co2_model:
+        for i in free_rows(lambda r: r["Status"] == MISSING_IN_MACOLA and CO2.search(_s(r.get("SAP description")))):
+            r = rows[i]
+            sap_ids = _ids(r.get("SAP lines"))
+            what_kind = "instruction" if "INSTR" in _s(r["SAP description"]).upper() else "part"
+            par = s.parent(sap_ids[0]) if sap_ids else None
+            c = Correction(
+                WRONG_VARIANT, f"CO2:{r['Part']}",
+                f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else _s(r['SAP number'])}: CO2 {what_kind} on a non-CO2 "
+                f"compressor: {_s(r['SAP number'])} '{_s(r['SAP description'])}'"
+                + (f" in group {_s(par['part_original']) or _s(par['part'])}" if par is not None else "")
+                + ". Proposal: give it a selection rule for CO2 models only, or remove it.",
+                "This compressor is not a CO2 model, so it should not get a CO2 part.", "High")
+            take(c, ("L1", i), _row_evidence(r, s))
+            out.append(c)
+
+    # e. packaging: packaging part types, everything under a Macola packaging group (GRP,PKG or any 099-xxxx-xx
+    # group, at any depth) and SAP groups holding the same parts (jacob 2026-12-07, o)
+    m_pkg_ids: set = set()
+    pkg_roots: set = set()
+    m_by_id_all = m_lines.set_index(m_lines["line_id"].astype(int)) if not m_lines.empty else m_lines
+    if not m_lines.empty:
+        desc = m_lines["description"].astype(str)
+        pkg_roots = set(m_lines.loc[m_lines["has_children"].astype(bool) & (
+            (m_lines["part_original"].astype(str).str.match(MACOLA_PACKAGING_GROUP)
+             & ~desc.str.contains(r"\b(?:PNT|PAINT)\b", case=False, regex=True))  # 099-9999-84 is the paint group
+            | desc.str.match(r"^\s*GRP\s*,\s*(PKG|PCKG)\b", case=False)),
+            "line_id"].astype(int))
+        m_pkg_ids = _descendants(m_lines, pkg_roots)
+
+    def in_m_pkg(r) -> bool:
+        ids = _ids(r.get("Macola lines"))
+        return bool(ids) and set(ids) <= m_pkg_ids
+
+    s_pkg_groups = set()
+    for r in rows.values():
+        if in_m_pkg(r):
+            for x in _ids(r.get("SAP lines")):
+                par = s.parent(x)
+                if par is not None:
+                    s_pkg_groups.add(int(par.name))
+
+    def in_s_pkg(r) -> bool:
+        ids = _ids(r.get("SAP lines"))
+        return bool(ids) and all(s.parent(x) is not None and int(s.parent(x).name) in s_pkg_groups for x in ids)
+
+    pkg = free_rows(lambda r: _s(r.get("Category")) == "Packaging" or in_m_pkg(r)
+                    or (not _ids(r.get("Macola lines")) and in_s_pkg(r)))
+    # the SAP partner of a packaging part (confirmed cross-reference or High suggestion) is packaging too,
+    # e.g. labels 963-7000-03 / 996-0023-01 in poly-bag group 099-0021-02 and SAP 500070631 / 500070646
+    pkg_aliases = []
+    if pkg and part_matches is not None and not part_matches.empty:
+        pkg_parts = {str(rows[i]["Part"]) for i in pkg}
+        for _, pm in part_matches.iterrows():
+            mk, sk = _s(pm.get("Macola part")), _s(pm.get("SAP part"))
+            confirmed = _s(pm.get("Method")).lower().startswith("cross") and _s(pm.get("Status")) == "Matched"
+            suggested = _s(pm.get("Confidence")) == "High" and any(
+                w in _s(pm.get("Status")).lower() for w in ("suggest", "propos"))
+            if mk in pkg_parts and sk and sk != mk and (confirmed or suggested):
+                partner = free_rows(lambda r: r["Status"] == MISSING_IN_MACOLA and str(r["Part"]) == sk)
+                pkg += [i for i in partner if i not in pkg]
+                if partner:
+                    pkg_aliases.append(f"RENUM:{mk}:{sk}")
+                    for x in partner:
+                        for y in _ids(rows[x].get("SAP lines")):
+                            if s.parent(y) is not None:
+                                s_pkg_groups.add(int(s.parent(y).name))
+    if pkg:
+        used = set()
+        for i in pkg:
+            for x in _ids(rows[i].get("Macola lines")):
+                cur = x
+                while cur is not None and cur in m_by_id_all.index:
+                    if cur in pkg_roots:
+                        used.add(cur)
+                    par = m_by_id_all.loc[cur, "parent_line_id"]
+                    cur = None if par is None or pd.isna(par) else int(par)
+        groups = sorted({_s(x) for x in m_lines.loc[m_lines["line_id"].astype(int).isin(used),
+                                                    "part_original"]}) if not m_lines.empty else []
+        s_groups = sorted({_s(s.lines.loc[g, "part_original"]) or _s(s.lines.loc[g, "part"]) for g in s_pkg_groups})
+        c = Correction(
+            PACKAGING, "PACKAGING",
+            f"Review packaging separately: {_plural(len(pkg), 'packaging line')} differ"
+            + (f" (Macola packaging group {', '.join(groups)})" if groups else "")
+            + (f" (SAP group {', '.join(s_groups)})" if s_groups else "")
+            + ". Check the SAP packaging BOM, not this BOM.",
+            "SAP usually keeps packaging on its own BOM, so these parts are expected to differ here.", "Review",
+            aliases=pkg_aliases)
+        for i in pkg:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
+
+    # replacement already in SAP: Macola still has the old number ("REPLACED BY", "USE UP STCK, RPLCD BY",
+    # "OBS REPLACED BY"), SAP has the new one (jacob 2026-12-07, n). Before leftovers, which would take the old part.
+    for i in free_rows(lambda r: r["Status"] in (MISSING_IN_SAP, findings.OBS_NOT_COMPARED)
+                       and not _s(r.get("SAP number"))):
+        r = rows[i]
+        note = parttypes.obsolete_note(_s(r["Macola description"]))
+        news = [k for num in note.replaced_by for k in parttypes.replacement_keys(num)]
+        hit = free_rows(lambda x: x["Status"] == MISSING_IN_MACOLA and str(x["Part"]) in news)
+        if not news or not hit or ("L1", i) not in free:
+            continue
+        o = rows[hit[0]]
+        same = _same_amount(r["Macola qty"], r["Macola unit"], o["SAP qty"], o["SAP unit"])
+        if same:
+            c = Correction(
+                NO_ACTION, f"REPLACED-IN-SAP:{r['Part']}:{o['Part']}",
+                f"No action in SAP: SAP already uses {_s(o['SAP number'])}, the replacement Macola's description names "
+                f"for {_s(r['Macola number'])} ('{_s(r['Macola description'])}'), with the same quantity.",
+                "The same part under its new number; only Macola still lists the old one.", INFO)
+            no_action_early.append(c)
+        else:
+            sap_ids = _ids(o.get("SAP lines"))
+            c = Correction(
+                RENUMBERED, f"REPLACED-IN-SAP:{r['Part']}:{o['Part']}",
+                f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else _s(o['SAP number'])}: SAP already uses "
+                f"{_s(o['SAP number'])}, the replacement of Macola {_s(r['Macola number'])}; change its quantity "
+                f"{_from_to(o['SAP qty'], o['SAP unit'], r['Macola qty'], r['Macola unit'])}, or confirm SAP is right.",
+                "The same part under its new number (from Macola's description); the quantities differ.", "High")
+            out.append(c)
+        take(c, ("L1", i), _row_evidence(r, s))
+        take(c, ("L1", hit[0]), _row_evidence(o, s))
+
+    # n. Macola leftovers (Info, own section): obsolete by description, placeholder groups (EMPTY PHANTOM /
+    # NO SELECTION) and in-house manufacturing steps (raw castings, machining labour). Before kits, renumbered
+    # parts and obsolete parts, so a leftover is never paired with an SAP part (jacob 2026-12-07, h and j).
+    no_action = no_action_early
+    for m_num, s_num, _n in run.kits:  # a kit whose only Macola contents are manufacturing steps: closed
+        inside = free_rows(lambda r: r["Status"] == findings.KIT_CONTENTS
+                           and f"SAP kit {s_num} " in _s(r.get("Note")) + " ")
+        steps = [manufacturing_step(rows[i]["Macola number"], rows[i]["Macola description"]) for i in inside]
+        if not inside or not all(steps):
+            continue
+        c = Correction(
+            NO_ACTION, f"MFG-KIT:{match_key(s_num)}",
+            f"No action in SAP: Macola group {m_num} only holds Macola's own manufacturing steps ("
+            + ", ".join(f"{_s(rows[i]['Macola number'])} {st}" for i, st in zip(inside, steps))
+            + f"); SAP has the finished part {s_num}.",
+            "Macola builds this part in house (casting + machining); those steps are not BOM parts in SAP.", INFO,
+            aliases=[f"KIT:{match_key(m_num)}:{match_key(s_num)}"])
+        for i in inside + free_rows(lambda r: r["Status"] == findings.SAP_KIT and str(r["Part"]) == match_key(s_num)):
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        no_action.append(c)
+    for i in free_rows(lambda r: not _s(r.get("SAP number")) and _s(r.get("Macola number"))
+                       and r["Status"] in (MISSING_IN_SAP, findings.KIT_CONTENTS)):
+        r = rows[i]
+        desc = _s(r["Macola description"]).upper()
+        step = manufacturing_step(r["Macola number"], desc)
+        if step:
+            reason = f"Macola's in-house manufacturing step ({step}), not a BOM part"
+        elif r["Status"] != MISSING_IN_SAP:
+            continue
+        elif any(w in desc for w in LEFTOVER_WORDS):
+            reason = "a placeholder group: its description says " + \
+                     " / ".join(w for w in LEFTOVER_WORDS if w in desc)
+        elif parttypes.obsolete_note(desc).obsolete:
+            reason = "its description says it is obsolete"
+        else:
+            continue
+        c = Correction(
+            NO_ACTION, f"LEFTOVER:{r['Part']}",
+            f"No action in SAP: Macola {_s(r['Macola number'])} '{_s(r['Macola description'])}' is a leftover "
+            f"on the Macola BOM ({reason}).",
+            "Macola still lists it, but it isn't a part SAP needs.", INFO)
+        take(c, ("L1", i), _row_evidence(r, s))
+        no_action.append(c)
 
     # b. emptied phantoms
     pairs_by_sap: dict = {}
@@ -483,6 +710,21 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         if c.ids:
             out.append(c)
 
+    # l. same part at another level: Macola has it active inside one of its subassemblies (jacob 2026-12-07, i)
+    for i in free_rows(lambda r: r["Status"] == findings.NESTED_IN_MACOLA):
+        r = rows[i]
+        sap_ids = _ids(r.get("SAP lines"))
+        inside = _s(r.get("Note")).split("inside ", 1)[-1].split(", so", 1)[0]
+        c = Correction(
+            LEVEL, f"LEVEL:{r['Part']}",
+            f"{s.bom()} → {s.where(sap_ids[0]) if sap_ids else _s(r['SAP number'])}: {_s(r['SAP number'])} "
+            f"'{_s(r['SAP description'])}' is on both BOMs at different levels (Macola: inside {inside}). "
+            "Probably no change: confirm SAP's structure gives the same quantity.",
+            "Macola keeps this part inside one of its subassemblies; SAP lists it at this level.", "Review",
+            aliases=[f"OBS:{r['Part']}"])
+        take(c, ("L1", i), _row_evidence(r, s))
+        out.append(c)
+
     # d. renumbered parts. First replacement pairs: Macola has the new number, SAP the old one (and maybe
     # some of the new), and SAP's quantities add up to Macola's (jacob 2026-12-04)
     links: list = []  # (new key, [old keys], how)
@@ -528,21 +770,6 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
             take(c, ("L1", m_row[0]), _row_evidence(rows[m_row[0]], s))
             take(c, ("L1", s_row[0]), _row_evidence(rows[s_row[0]], s))
             out.append(c)
-
-    # e. packaging
-    pkg = free_rows(lambda r: _s(r.get("Category")) == "Packaging")
-    if pkg:
-        groups = sorted({_s(x) for x in m_lines.loc[m_lines["description"].astype(str).str.match(
-            r"^\s*GRP\s*,\s*(PKG|PCKG)\b", case=False), "part_original"]}) if not m_lines.empty else []
-        c = Correction(
-            PACKAGING, "PACKAGING",
-            f"Review packaging separately: {_plural(len(pkg), 'packaging line')} differ"
-            + (f" (Macola packaging group {', '.join(groups)})" if groups else "")
-            + ". Check the SAP packaging BOM, not this BOM.",
-            "SAP usually keeps packaging on its own BOM, so these parts are expected to differ here.", "Review")
-        for i in pkg:
-            take(c, ("L1", i), _row_evidence(rows[i], s))
-        out.append(c)
 
     # f. superseded / obsolete parts
     obs = (findings.SAP_OBSOLETE, findings.SAP_DROPPED, INACTIVE_IN_MACOLA, findings.OBS_NOT_COMPARED)
@@ -594,25 +821,31 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
             take(c, ("L1", i), _row_evidence(rows[i], s))
         out.append(c)
 
-    # n. Macola leftovers: obsolete by description, or placeholder groups (EMPTY PHANTOM / NO SELECTION)
-    no_action = []
-    for i in free_rows(lambda r: r["Status"] == MISSING_IN_SAP and not _s(r.get("SAP number"))):
-        r = rows[i]
-        desc = _s(r["Macola description"]).upper()
-        if any(w in desc for w in LEFTOVER_WORDS):
-            reason = "a placeholder group: its description says " + \
-                     " / ".join(w for w in LEFTOVER_WORDS if w in desc)
-        elif parttypes.obsolete_note(desc).obsolete:
-            reason = "its description says it is obsolete"
-        else:
+    # s. one row per SAP group whose every part line is missing in Macola (jacob 2026-12-07, m)
+    by_group: dict = {}
+    for i in free_rows(lambda r: r["Status"] == MISSING_IN_MACOLA):
+        sap_ids = _ids(rows[i].get("SAP lines"))
+        pars = {int(s.parent(x).name) if s.parent(x) is not None else None for x in sap_ids}
+        if len(pars) == 1 and None not in pars:
+            by_group.setdefault(next(iter(pars)), []).append(i)
+    for g, idx in by_group.items():
+        leaves = _descendant_leaves(sap.lines, {g})
+        covered = {x for i in idx for x in _ids(rows[i].get("SAP lines"))}
+        if len(idx) < 2 or not leaves or not leaves <= covered:
             continue
+        grp = s.lines.loc[g]
+        names = ", ".join(f"{_s(rows[i]['SAP number'])} '{_s(rows[i]['SAP description'])}'" for i in idx)
+        stamp = ", ".join(x for x in (s.change(g), s.valid_from(g)) if x)
         c = Correction(
-            NO_ACTION, f"LEFTOVER:{r['Part']}",
-            f"No action in SAP: Macola {_s(r['Macola number'])} '{_s(r['Macola description'])}' is a leftover "
-            f"on the Macola BOM ({reason}).",
-            "Macola still lists it, but it isn't a part SAP needs.", INFO)
-        take(c, ("L1", i), _row_evidence(r, s))
-        no_action.append(c)
+            SAP_GROUP, f"SAP-GROUP:{grp['part']}",
+            f"{s.bom()} → {s.where(g) or 'group'}: group {_s(grp['part_original']) or _s(grp['part'])} "
+            f"'{_s(grp['description'])}'" + (f" ({stamp})" if stamp else "")
+            + f": group without selection rule or not used in US; add a rule or remove it. Its {len(idx)} parts: "
+            + names + ".",
+            "Macola has none of this group's parts, so the whole group is extra in SAP.", "High")
+        for i in idx:
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        out.append(c)
 
     # h. everything left
     remaining = []
@@ -648,9 +881,10 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         ("Model", _s(run.summary.get("model", ""))),
         ("SAP material", _s(run.summary.get("sap_material", "")) or s.material),
     ]
-    if s.variant or s.family:
-        info.append(("SAP material type", ", ".join(x for x in (s.variant, f"family {s.family}" if s.family else "")
-                                                     if x)))
+    if s.variant:
+        info.append(("SAP material type", s.variant))
+    if s.family:
+        info.append((FAMILY_LABEL, s.family))
     info += [
         ("Run date", (today or _dt.date.today()).strftime("%Y-%m-%d")),
         ("Tool version", __version__),
@@ -885,8 +1119,7 @@ def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
     m_num, s_num = _s(m["Macola number"]), _s(sp["SAP number"])
     mq, sq = _num(m["Macola qty"]), _num(sp["SAP qty"])
     mu, su = _s(m["Macola unit"]).upper(), _s(sp["SAP unit"]).upper()
-    same_unit = mu == su or {mu, su} <= {"EA", "PC", "PCS"}
-    qty_differs = mq is not None and sq is not None and (not same_unit or abs(mq - sq) > 1e-9)
+    qty_differs = mq is not None and sq is not None and not _same_amount(mq, mu, sq, su)
     sap_ids = _ids(sp.get("SAP lines"))
     first = ("Nothing to change if they are the same part: " if not qty_differs else "") + \
         f"confirm SAP {s_num} is Macola {m_num} ('Cross-reference' sheet of the Details report)"
@@ -897,6 +1130,8 @@ def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
     why = ("The same part has a different number in each system"
            + (" (you confirmed the match)" if confirmed else " (suggested: same description)")
            + (", and the quantities differ." if qty_differs else "."))
+    if not qty_differs and not _same_unit(mu, su) and mq is not None and sq is not None:
+        why += f" The quantities are the same amount: Macola {mq:g} {mu} = SAP {sq:g} {su} (converted, L = GAL × 3.785)."
     if qty_differs and len(sap_ids) > 1:
         parents = sorted({_s(s.parent(x)["part_original"]) for x in sap_ids if s.parent(x) is not None})
         tops = []
@@ -986,8 +1221,10 @@ def _read_back(current: list, previous: pd.DataFrame | None, export_date: str | 
     compare = export_date is not None
     keys = set()
     for c in current:
-        keys.add(c.key)
+        keys.update([c.key] + list(c.aliases))
         a = answers.get(c.key)
+        if a is None:
+            a = next((answers[k] for k in c.aliases if k in answers), None)
         if compare:
             c.since = STILL_OPEN if a is not None and not _was_fixed(a) else NEW
         if a is not None:
