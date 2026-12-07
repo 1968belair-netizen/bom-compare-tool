@@ -63,7 +63,9 @@ class RunOptions:
     # the form and the command line default to "corrections" (Corrections only)
     output: str = corrections.OUTPUT_BOTH
     previous_corrections: Path | str | None = None  # earlier Corrections file (Status / Notes read back)
-    model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in local
+    model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in the local folder
+    family_folder: Path | str | None = None  # other models' Corrections workbooks; None = the output folder
+
 
 @dataclass
 class RunResult:
@@ -212,6 +214,8 @@ def run_full(opts: RunOptions) -> RunResult:
         if tmp is not None:
             tmp.cleanup()
     corr_path = corrections_path(out, model)
+    _family_view(corr, Path(opts.family_folder) if opts.family_folder else corr_path.parent, model,
+                 model_context.get("family", ""), say)
     say(f"Writing {corr_path.name} ...")
     try:
         corrections.write_workbook(corr, corr_path)
@@ -221,6 +225,22 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Done.")
     return RunResult(path=path if both else corr_path, run=result, corrections_path=corr_path,
                      details_path=path if both else None, corrections=corr)
+
+
+def _family_view(corr, folder: Path, model: str, family_name: str, say) -> None:
+    """Family findings (items k, q): this model's findings that other models' Corrections workbooks share."""
+    from . import family
+    say("Looking for other models of the family ...")
+    others = family.read_runs(folder, exclude_model=model)
+    if not others:
+        say("No other models' Corrections workbooks found: no Family findings sheet.")
+        return
+    corr.family_rows = family.build(corr, model, family_name, others)
+    fams = sorted({o.family for o in others if o.family})
+    corr.family_note = (f"Read {len(others)} other model(s) from {folder}: "
+                        + (", ".join(sorted(f"{o.model} ({o.family or 'family?'}, {o.run_date})" for o in others))
+                           or "none") + (f". Families: {', '.join(fams)}." if fams else ".")
+                        + f" This model: {model} (family {family_name or 'not known'}).")
 
 
 def corrections_path(out: Path, model: str) -> Path:

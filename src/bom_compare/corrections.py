@@ -144,6 +144,8 @@ class Corrections:
     export_date: str = ""  # SAP export date, bold at the top
     previous: str = ""  # previous Corrections file compared with ("" = none: no 'Since previous export' column)
     fixed_title: str = ""  # section title of the rows the newer export no longer shows
+    family_rows: list = field(default_factory=list)  # family.FamilyRow, for the 'Family findings' sheet
+    family_note: str = ""  # where the other models were read from ("" = no family view)
 
     @property
     def explained(self) -> int:
@@ -1048,9 +1050,26 @@ def _paint(prs: list, s: _Sap) -> Correction:
                 if two_part else "Other paint lines in SAP: ")
         parts.append(lead + "; ".join(sap_text(r) for r in others) + ".")
     items = sorted({s.where(x) for r in sap for x in _ids(r.get("SAP lines"))} - {""})
-    what = (f"{s.bom()}, paint (one decision for all paint lines): " + " ".join(parts)
-            + " Decide which paint system BITZER US uses, then set the paint lines and quantities"
-            + (f" ({', '.join(items)})" if items else "") + " to match.")
+    if two_part:  # BITZER US uses 1-part paint only (jacob, 2026-12-07)
+        def desc(r):
+            return _s(r["SAP description"]).upper()
+        remove = [r for r in sap if "HARDENER" in desc(r)]
+        primer = [r for r in sap if "PRIMER" in desc(r) and "HARDENER" not in desc(r)]
+        taken = {id(r) for r in remove + primer}
+        top = [r for r in sap if id(r) not in taken]
+        us = "; ".join(f"{_s(r['Macola number'])} {qty(r, 'Macola')}" for r in mac)
+        action = (" BITZER US uses 1-part paint only: remove the hardener(s) "
+                  + ", ".join(_s(r["SAP number"]) for r in remove)
+                  + (" and the primer " + ", ".join(sap_text(r).split(" '")[0] + (" (empty phantom)" if "empty phantom"
+                     in sap_text(r) else "") for r in primer) if primer else "")
+                  + (", and set the top coat " + ", ".join(_s(r["SAP number"]) for r in top) if top
+                     else ", and add the top coat")
+                  + f" to the US paint and quantity{' (Macola ' + us + ')' if us else ''}"
+                  + (f" ({', '.join(items)})" if items else "") + ".")
+    else:
+        action = (" Decide which paint system BITZER US uses, then set the paint lines and quantities"
+                  + (f" ({', '.join(items)})" if items else "") + " to match.")
+    what = f"{s.bom()}, paint (one decision for all paint lines): " + " ".join(parts) + action
     why = ("The paint is set up differently in the two systems, so its lines can't be compared one by one; "
            "it is one decision, not several missing parts.")
     return Correction(PAINT, "PAINT", what, why, "High")
@@ -1435,6 +1454,9 @@ def write_workbook(corr: Corrections, path) -> Path:
         ev.auto_filter.ref = f"A{eh}:{get_column_letter(len(EVIDENCE_COLUMNS))}{ev.max_row}"
     ev.print_title_rows = f"{eh}:{eh}"
 
+    if corr.family_note:
+        from . import family
+        family.write_sheet(wb, corr)
     info = dict(corr.info)
     head = f"{info.get('Model', '')} vs SAP {info.get('SAP material', '')}".strip()
     logo = rp._logo_bytes()

@@ -47,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "(the full report, written at --out)")
     p.add_argument("--model-list", type=Path, metavar="FILE",
                    help="Macola model -> SAP material list (sheet Tabelle1; default: setting, else newest in local folder)")
+    p.add_argument("--family-folder", type=Path, metavar="FOLDER",
+                   help="Folder with other models' Corrections workbooks for the Family findings sheet "
+                        "(default: the output folder)")
     p.add_argument("--previous-corrections", type=Path, metavar="FILE",
                    help="An earlier Corrections file whose Status / Notes you filled in (when --previous is a "
                         "Details report)")
@@ -98,6 +101,7 @@ def main(argv=None) -> int:
             out=args.out, model=args.model, validated_by=args.validated_by, progress=print,
             configurable_material=args.configurable, configured_material=args.configured,
             output=args.output, previous_corrections=args.previous_corrections, model_list=args.model_list,
+            family_folder=args.family_folder,
         ))
     except NoSilentDropsError as e:
         print(f"STOPPED: an input line is missing from the output ({e}). No report written.")

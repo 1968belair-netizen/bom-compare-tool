@@ -247,6 +247,8 @@ def test_paint_is_one_row_in_gallons(tmp_path):
     p = paint[0]
     assert "Macola 0.085 gal" in p.what and "SAP 0.0118 gal" in p.what and "500006996" in p.what
     assert "SAP 2-part system; Macola 1-part DTM paint" in p.what
+    assert "BITZER US uses 1-part paint only: remove the hardener(s)" in p.what
+    assert "set the top coat" in p.what and "to the US paint and quantity" in p.what
     for num in ("80400046", "80400047", "80400048"):
         assert num in p.what
     assert not any("not on the BOM" in x.what for x in corr.rows)

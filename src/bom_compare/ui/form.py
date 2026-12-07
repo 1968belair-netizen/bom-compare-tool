@@ -217,7 +217,7 @@ class BomCompareForm(ttk.Frame):
 
     # ------------------------------------------------------------ helpers
     def _fill_variant(self) -> None:
-        """Fill the SAP variant from the model list (local\, optional) when the user hasn't typed one."""
+        """Fill the SAP variant from the model list (local folder, optional) when the user hasn't typed one."""
         model = self.selected_model()
         if not model or (self.configured.get().strip() and self.configured.get() != getattr(self, "_auto", "")):
             return

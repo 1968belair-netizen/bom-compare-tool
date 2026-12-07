@@ -515,3 +515,27 @@ Layout kept. Rows that are one problem become one row, so each row is one decisi
 6. A renumbered pair with a quantity difference whose SAP part is in several places says where ("inside …"), since
    the difference may be a misplaced part rather than a count.
 Evidence lists every line of a combined row; a line with two numbers shows "Macola / SAP".
+
+## v0.9.8: Diego's comparisons, model list, two-date status (Jacob, 2026-12-07)
+
+From jacob's spec (items a–f) and validation results 2 and 3 (items g–q); details in `docs/VALIDATION.md` step 2b.
+Paint: BITZER US uses 1-part paint only, so the paint row says remove the hardeners and the primer phantom and set
+the top coat to the US paint and quantity (jacob). Choices made while building, for jacob to confirm:
+- **Since previous export** is its own column (New / Still open / Fixed since <date>), next to the existing
+  Status (Open / Done) that people edit, instead of a second "Status" column.
+- **Duplicate in SAP** (item c) fires only when one SAP group's quantity equals SAP's surplus over Macola, so a
+  plain quantity difference (screw 18 vs 17) is not called a duplicate.
+- **CO2** (item p): a model is non-CO2 when neither the SAP header description, the model name nor a Macola
+  "MOD FOR CO2" line says CO2.
+- **Keys across reclassified rows**: a row whose kind changed between versions (for example a kit row that is now
+  a manufacturing-step leftover) keeps its earlier Key as an alias, so it reads as Still open, not Fixed.
+- **Packaging partners** (item o): a SAP part whose confirmed or High cross-reference partner is a Macola
+  packaging part is packaging too. The paint group 099-9999-84 is not packaging.
+- **Family findings** read the other models' Corrections files from the output folder (and folders below it) by
+  default, or from `--family-folder`. No other files found = no Family findings sheet.
+- **Model list** (item a) is a setting: `--model-list`, the `[model_list]` section of config.local.ini, or the
+  newest .xlsx in `local\` with a Tabelle1 sheet. It only fills the SAP material when none was given, and Run info
+  says where the value came from.
+- **Validation measure**: Diego's flags caught / mislabelled / missed, contradictions, tool-only to confirm. The
+  part count is an appendix (`python -m bom_compare.diego_check`).
+
