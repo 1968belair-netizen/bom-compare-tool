@@ -422,9 +422,32 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
     def free_rows(pred) -> list:
         return [i for i, r in rows.items() if ("L1", i) in free and pred(r)]
 
+    # a0. master (KMAT) export with Assignment number: level-1 items without a rule, one row per change
+    # number; instruction kits go to every variant (Info) (jacob 2026-12-07, v0.9.9)
+    covered: set = set()
+    master_export = context.get("master_export")
+    if master_export is not None and not s.lines.empty:
+        from . import master as master_mod
+        by_change: dict = {}
+        for m in master_mod.no_rule_top(master_export):
+            key = f"NO-RULE-ALL:{match_key(m.part)}" if m.applies_to_all else f"NO-RULE:CHANGE:{m.change or m.part}"
+            by_change.setdefault(key, []).append(m)
+        for key, ms in by_change.items():
+            sub = _descendants(sap.lines, {m.line_id for m in ms}) | {m.line_id for m in ms}
+            covered |= sub
+            c = _master_no_rule(key, ms, s)
+            for lid in sorted(sub):
+                if lid in diff_lines:
+                    take(c, ("SAP", lid), _line_evidence(lid, s, diff_lines[lid]))
+            for i in free_rows(lambda r: bool(set(_ids(r.get("SAP lines"))) & sub) and not _s(r.get("Macola number"))):
+                take(c, ("L1", i), _row_evidence(rows[i], s))
+            out.append(c)
+
     # a. groups without selection rules
     by_key: dict = {}
     for p in run.other_model:
+        if covered and p.line_id is not None and int(p.line_id) in covered:
+            continue  # already in a master row above
         if p.kind == order_issues.KIND_PHANTOM:
             key = f"OTHER-MODEL:{match_key(p.part)}"
         elif p.change:
@@ -862,6 +885,10 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         raise CorrectionsError(f"{len(universe)} difference lines, {len(set(seen))} explained, "
                                f"{len(seen) - len(set(seen))} twice, {len(free)} left over")
 
+    # master trace (v0.9.9): a duplicate or extra SAP line that a master item added without a rule says so
+    if context.get("master") is not None:
+        _add_master_trace(out + remaining, rows, s, context["master"])
+
     order = {c: n for n, c in enumerate(ORDER)}
     out.sort(key=lambda c: (-c.clears, order[c.cause], c.key))
     sev = {"High": 0, "Review": 1}
@@ -927,6 +954,57 @@ def _explains(c: Correction) -> str:
     if n_qty:
         parts.append(f"explains {_plural(n_qty, 'quantity difference')}")
     return ("This " + " and ".join(parts) + ".") if parts else ""
+
+
+def _add_master_trace(corrs: list, rows: dict, s: _Sap, master) -> None:
+    """Append 'Master: <part> added to <group> item <n> by <change>, no rule …' to duplicate rows and rows where
+    SAP has more than Macola (extra lines)."""
+    from . import master as master_mod
+    if s.lines.empty:
+        return
+    for c in corrs:
+        if c.cause in (NO_RULE, NO_ACTION, PACKAGING, PAINT):
+            continue
+        lids = [x[1] for x in c.ids if x[0] == "SAP"]
+        for kind, i in c.ids:
+            if kind != "L1" or i not in rows:
+                continue
+            r = rows[i]
+            mq, sq = _num(r.get("Macola qty")), _num(r.get("SAP qty"))
+            if c.cause == DUPLICATE or not _s(r.get("Macola number")) or (sq is not None and sq > (mq or 0) + 1e-9):
+                lids += _ids(r.get("SAP lines"))
+        by_part: dict = {}
+        for lid in lids:
+            if lid not in s.lines.index:
+                continue
+            par = s.parent(lid)
+            by_part.setdefault(_s(s.lines.loc[lid, "part_original"]) or _s(s.lines.loc[lid, "part"]), []).append(
+                _s(par.get("part_original")) or _s(par.get("part")) if par is not None else "")
+        texts = []
+        for part, groups in by_part.items():
+            for g in dict.fromkeys(groups):
+                x = master_mod.trace_text(master, part, g, [o for o in dict.fromkeys(groups) if o])
+                if x and x not in texts:
+                    texts.append(x)
+        if texts:
+            c.what += " Master " + (master.material or "BOM") + ": " + " ".join(texts)
+
+
+def _master_no_rule(key: str, ms: list, s: _Sap) -> Correction:
+    names = "; ".join(f"item {m.item} {m.part} '{m.description}'" for m in ms[:6]) + (" …" if len(ms) > 6 else "")
+    first = ms[0]
+    if key.startswith("NO-RULE-ALL:"):
+        return Correction(
+            NO_RULE, key,
+            f"No action expected: master {s.material} → {names} has no selection rule; an instruction kit "
+            "applies to every variant. Confirm it is meant for all.",
+            "Items without a rule go to every variant; for an instruction kit that is normally intended.", INFO)
+    added = (f", added by change {first.change}" + (f" valid from {first.valid_from}" if first.valid_from else "")
+             if first.change else "")
+    what = (f"Fix on master BOM {s.material} (CS12 'Assignment number' 0 or blank) → {_range([m.item for m in ms])}: "
+            f"{_plural(len(ms), 'level-1 item')} without selection rule{added} ({names}). Give each a selection "
+            "rule (object dependency) so only its own model or variant gets it, or remove it.")
+    return Correction(NO_RULE, key, what, "Items without a rule go to every variant built from this master.", "High")
 
 
 def _no_rule(key: str, groups: list, s: _Sap) -> Correction:

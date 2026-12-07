@@ -64,6 +64,7 @@ class RunOptions:
     output: str = corrections.OUTPUT_BOTH
     previous_corrections: Path | str | None = None  # earlier Corrections file (Status / Notes read back)
     model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in the local folder
+    master_file: Path | str | None = None  # CS12 of the master (KMAT) with Assignment number (v0.9.9)
     family_folder: Path | str | None = None  # other models' Corrections workbooks; None = the output folder
 
 
@@ -101,7 +102,11 @@ def run_full(opts: RunOptions) -> RunResult:
         model = model or entry.model
         if not configured and entry.material:
             configured = entry.material  # filled in from the model list (item a)
-        model_context = {"family": entry.family, "variant_type": entry.type_text}
+        exported = _strip0(sap.header.get("material", "") or sap.header.get("file_material", ""))
+        is_master = bool(exported and entry.material and exported != entry.material
+                         and getattr(sap, "has_od_column", False))
+        model_context = {"family": entry.family,
+                         "variant_type": "master (KMAT) export" if is_master else entry.type_text}
 
     say("Reading Macola ...")
     extra_info = []
@@ -184,6 +189,16 @@ def run_full(opts: RunOptions) -> RunResult:
                             "Pick the previous Corrections file of the same model.")
     context = {"sap_export_date": export_date, "previous_name": previous_name}
     context.update(model_context or {})
+    from . import master as master_mod
+    if status.is_configurable_explosion and getattr(sap, "has_od_column", False):
+        context["master_export"] = master_mod.from_cs12(sap)  # this export is the master: rule-less items
+    if opts.master_file:
+        try:
+            context["master"] = master_mod.load(opts.master_file)
+        except Exception as e:  # noqa: BLE001
+            raise PipelineError(f"Can't read the master export {Path(opts.master_file).name}: {e}") from e
+        result.run_info.append(("Master export", f"{Path(opts.master_file).name} (material "
+                                                 f"{context['master'].material})"))
     try:
         corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches, context=context)
     except corrections.CorrectionsError as e:
