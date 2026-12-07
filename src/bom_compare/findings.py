@@ -53,13 +53,14 @@ US_SPECIFIC = "US-specific parts"
 US_SPECIFIC_COLUMNS = ["Part number", "Note"]
 US_SPECIFIC_SEED = [("361204-03", "CO2 check valve ('MOD FOR CO2'); confirmed by Jacob 2026-12-03")]
 REPLACEMENT_NOT_IN_SAP = "Replacement not in SAP (SAP uses the old part)"
+NESTED_IN_MACOLA = "In Macola deeper in the BOM"  # jacob 2026-12-07 (i): active inside a Macola subassembly
 
 NEW_SEVERITY = {
     KIT_CONTENTS: "Review", SAP_KIT: "Review", EMPTY_PAIR: "High", OBS_NOT_COMPARED: "Review",
-    SAP_OBSOLETE: "High", SAP_DROPPED: "Review", REPLACEMENT_NOT_IN_SAP: "Review",
+    SAP_OBSOLETE: "High", SAP_DROPPED: "Review", REPLACEMENT_NOT_IN_SAP: "Review", NESTED_IN_MACOLA: "Review",
 }
 NEW_STATUSES = [EMPTY_PAIR, SAP_OBSOLETE, SAP_DROPPED, KIT_CONTENTS, SAP_KIT, REPLACEMENT_NOT_IN_SAP,
-                OBS_NOT_COMPARED]
+                OBS_NOT_COMPARED, NESTED_IN_MACOLA]
 
 OBSOLETE_BY_DESCRIPTION = "Obsolete by description only"
 OLD_AND_REPLACEMENT = "Old and replacement both on BOM"
@@ -331,6 +332,8 @@ def _replacement(p: str, old_lines: pd.DataFrame, active: pd.DataFrame, by_part:
         if end is None or pd.isna(end) or "start_date" not in active:
             continue
         sib = siblings(line)
+        if sib.empty:  # an old line alone under its parent (apply() on no rows gives no Series)
+            continue
         hit = sib[sib["start_date"].apply(lambda d: d is not None and not pd.isna(d) and d == end)]
         if len(set(hit["part"])) == 1:
             r = hit.iloc[0]
@@ -369,6 +372,13 @@ def _sap_obsolete(rows: list, macola: pd.DataFrame, us_parts: dict, reasons: dic
             rep = _replacement(p, old_lines, active, by_part, replaces)
             key, num, link = rep if rep else ("", "", "")
         else:
+            continue
+        nested = active[active["part"].astype(str) == p]
+        if not key and not nested.empty:
+            # jacob 2026-12-07 (i): matched at any depth before saying Macola dropped it
+            paths = sorted({str(x) for x in nested["path"]})
+            _set(row, NESTED_IN_MACOLA, "Macola has it active deeper in the BOM, inside "
+                 + "; ".join(paths) + ", so Macola didn't drop it.")
             continue
         if key:
             text = (f"SAP uses a part that's obsolete in Macola ({how}); Macola uses {num} "

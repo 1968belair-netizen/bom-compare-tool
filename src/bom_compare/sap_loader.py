@@ -18,6 +18,13 @@ P = the phantom's BOM Item, then P = the phantom's material number. A row that
 still does not resolve stays in the output at level 1 and is listed as an
 anomaly (never dropped).
 
+SEQUENCE LAYOUT (jacob 2026-12-07, BOM_6010_<material>_<date>.xlsx, order type ZP01): no Order level and
+no Order path columns. The direct order components come first; then each phantom row (Phantom item = X) is
+followed by its own components, until the next phantom row. So a non-phantom row belongs to the nearest
+phantom above it, and a phantom followed directly by another phantom is empty. Columns: BOM Item, Material,
+Material Description, Requirement Quantity, Base Unit of Measure, Item Category, ..., Phantom item.
+Run info says which layout was read.
+
 Quantities: in a production order, Requirement Quantity of a phantom's
 component is already the total for the order. qty_extended is therefore
 Requirement Quantity / order quantity, not multiplied through the phantom.
@@ -49,12 +56,17 @@ SAP_COLUMNS = {
     "reservation_item": "Item number of reservation",
     "bom_item": "BOM Item",
 }
-REQUIRED = ["material", "qty", "unit", "phantom", "order_level", "order_path"]
+REQUIRED = ["material", "qty", "unit", "phantom"]
+TREE_COLUMNS = ["order_level", "order_path"]  # both, or neither (sequence layout)
+LAYOUT_PATH = "Order level / Order path"
+LAYOUT_SEQUENCE = "rows in sequence (each phantom followed by its components; no Order level / Order path)"
 OPTIONAL_HEADER_COLUMNS = {"order": "Order", "plant": "Plant"}
 
 FILE_NAME_PATTERN = re.compile(
     r"^(?P<model>.+?)_BoM_(?P<material>[^_]+)_(?P<plant>[^_]+)_(?P<date>\d{8})$", re.IGNORECASE
 )
+# production-order list as saved by the SAP team: BOM_6010_100034797_20261204.xlsx (no model in the name)
+ORDER_LIST_PATTERN = re.compile(r"^BOM_(?P<plant>\d{4})_(?P<material>\d+)_(?P<date>\d{8})$", re.IGNORECASE)
 
 
 @dataclass
@@ -71,7 +83,7 @@ class SapBom:
 def parse_file_name(path) -> dict:
     """<MacolaModel>_BoM_<SAPmaterial>_<plant>_<date>.xlsx -> pairing info."""
     stem = Path(path).stem
-    m = FILE_NAME_PATTERN.match(stem)
+    m = FILE_NAME_PATTERN.match(stem) or ORDER_LIST_PATTERN.match(stem)
     if not m:
         return {}
     info = m.groupdict()
@@ -106,16 +118,28 @@ def _level(value) -> int:
 def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: str = "") -> SapBom:
     """Build the normalized SAP line table from a RawData DataFrame."""
     cols, missing = _resolve_columns(frame)
+    tree = [k for k in TREE_COLUMNS if k in cols]
+    if len(tree) == 1:
+        missing.append(SAP_COLUMNS[TREE_COLUMNS[1 - TREE_COLUMNS.index(tree[0])]])
     if missing:
         raise ValueError(f"RawData is missing required columns: {missing}")
+    sequence = not tree
     if not order_qty:
         raise ValueError("order_qty must be non-zero")
 
     result = SapBom(lines=pd.DataFrame(), raw_row_count=len(frame),
                     raw_sheet=raw_sheets.from_frame(frame, raw_sheets.SAP_RAW))
     records = []
+    current_phantom = None  # sequence layout: the phantom the following rows belong to
     for i, (_, row) in enumerate(frame.iterrows()):
         raw_material = to_text(row[cols["material"]])
+        is_ph = to_text(row[cols["phantom"]]).upper() == "X"
+        if sequence:
+            if is_ph:
+                current_phantom = f"P{i + 1}"
+            level, path = (1, current_phantom) if current_phantom else (0, "")
+        else:
+            level, path = _level(row[cols["order_level"]]), to_text(row[cols["order_path"]])
         records.append(
             {
                 "line_id": i + 1,
@@ -125,9 +149,9 @@ def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: s
                 "description": to_text(row[cols["description"]]) if "description" in cols else "",
                 "qty_per_parent": to_number(row[cols["qty"]]),
                 "unit": normalize_unit(row[cols["unit"]]),
-                "is_phantom": to_text(row[cols["phantom"]]).upper() == "X",
-                "order_level": _level(row[cols["order_level"]]),
-                "order_path": to_text(row[cols["order_path"]]),
+                "is_phantom": is_ph,
+                "order_level": level,
+                "order_path": path,
                 "bom_item": to_text(row[cols["bom_item"]]) if "bom_item" in cols else "",
             }
         )
@@ -168,7 +192,8 @@ def load_sap_rawdata(frame: pd.DataFrame, order_qty: float = 1.0, source_name: s
 
     result.lines = finalize(pd.DataFrame(records))
 
-    header = {"order_qty": order_qty, "source_file": source_name}
+    header = {"order_qty": order_qty, "source_file": source_name,
+              "layout": LAYOUT_SEQUENCE if sequence else LAYOUT_PATH}
     for key in ("order", "plant"):
         if key in cols:
             vals = sorted({to_text(v) for v in frame[cols[key]] if to_text(v)})

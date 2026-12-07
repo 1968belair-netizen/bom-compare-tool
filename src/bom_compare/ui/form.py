@@ -136,6 +136,7 @@ class BomCompareForm(ttk.Frame):
         sb = ttk.Scrollbar(lst, orient="vertical", command=self.tv_models.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.tv_models.configure(yscrollcommand=sb.set)
+        self.tv_models.bind("<<TreeviewSelect>>", lambda _e: self._fill_variant())
         row += 1
         if not backend.LIVE_MACOLA_AVAILABLE:
             ttk.Label(self, text="Live search is not in this build yet.", style="Hint.TLabel").grid(
@@ -215,6 +216,27 @@ class BomCompareForm(ttk.Frame):
         return e
 
     # ------------------------------------------------------------ helpers
+    def _fill_variant(self) -> None:
+        """Fill the SAP variant from the model list (local folder, optional) when the user hasn't typed one."""
+        model = self.selected_model()
+        if not model or (self.configured.get().strip() and self.configured.get() != getattr(self, "_auto", "")):
+            return
+        try:
+            from bom_compare import model_list
+            if not hasattr(self, "_model_list"):
+                self._model_list = model_list.load()
+            entry = self._model_list.find(model) if self._model_list else None
+        except Exception as exc:  # noqa: BLE001 - the list is optional
+            log.info("Model list not read: %s", exc)
+            return
+        self._auto = entry.material if entry and entry.material else ""
+        self.configured.set(self._auto)
+        if entry:
+            text = f"{entry.model}: SAP {entry.material or 'none yet (#N/A)'}"
+            text += f" ({entry.type_text})" if entry.type_text else ""
+            text += f", family {entry.family}" if entry.family else ""
+            self.status.set(text + " (from the model list)")
+
     def _pick_file(self, var, title, types):
         path = filedialog.askopenfilename(title=title, filetypes=types + [("All files", "*.*")])
         if path:

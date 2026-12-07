@@ -63,6 +63,8 @@ class RunOptions:
     # the form and the command line default to "corrections" (Corrections only)
     output: str = corrections.OUTPUT_BOTH
     previous_corrections: Path | str | None = None  # earlier Corrections file (Status / Notes read back)
+    model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in the local folder
+    family_folder: Path | str | None = None  # other models' Corrections workbooks; None = the output folder
 
 
 @dataclass
@@ -92,6 +94,14 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Reading the SAP export ...")
     sap = load_sap_any(sap_file, order_qty=opts.order_qty)
     model = opts.live_model or opts.model or sap.header.get("file_model", "")
+    model_context: dict = {}
+    configured = opts.configured_material
+    entry, ml_info = _model_list_entry(opts.model_list, model, sap)
+    if entry is not None:
+        model = model or entry.model
+        if not configured and entry.material:
+            configured = entry.material  # filled in from the model list (item a)
+        model_context = {"family": entry.family, "variant_type": entry.type_text}
 
     say("Reading Macola ...")
     extra_info = []
@@ -108,7 +118,10 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
-    status = configuration.classify(sap, opts.configurable_material, opts.configured_material)
+    extra_info += ml_info
+    export_date = sap_export_date(sap, sap_file)
+    extra_info.append(("SAP export date", export_date))
+    status = configuration.classify(sap, opts.configurable_material, configured)
     extra_info += status.info
     if getattr(sap, "format", "") == "CS12":
         base = sap.header.get("base_qty")
@@ -155,17 +168,24 @@ def run_full(opts: RunOptions) -> RunResult:
     )
 
     say("Finding the corrections ...")
-    previous_corr = None
+    previous_corr, previous_name = None, ""
     for prev in (opts.previous_report, opts.previous_corrections):
         if prev and previous_corr is None:
             try:
                 previous_corr = corrections.read_sheet(_existing(prev, "previous Corrections file"))
+                previous_name = Path(prev).name
             except PipelineError:
                 raise
             except Exception as e:  # noqa: BLE001 - shown to the user
                 raise PipelineError(f"Can't read the previous Corrections file {Path(prev).name}: {e}") from e
+    prev_model = corrections.previous_model(previous_corr)
+    if prev_model and model and order_issues.model_key(prev_model) != order_issues.model_key(model):
+        raise PipelineError(f"The previous Corrections file {previous_name} is for model {prev_model}, not {model}. "
+                            "Pick the previous Corrections file of the same model.")
+    context = {"sap_export_date": export_date, "previous_name": previous_name}
+    context.update(model_context or {})
     try:
-        corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches)
+        corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches, context=context)
     except corrections.CorrectionsError as e:
         raise PipelineError(f"Corrections check failed, a difference is not explained exactly once: {e}") from e
 
@@ -194,6 +214,8 @@ def run_full(opts: RunOptions) -> RunResult:
         if tmp is not None:
             tmp.cleanup()
     corr_path = corrections_path(out, model)
+    _family_view(corr, Path(opts.family_folder) if opts.family_folder else corr_path.parent, model,
+                 model_context.get("family", ""), say)
     say(f"Writing {corr_path.name} ...")
     try:
         corrections.write_workbook(corr, corr_path)
@@ -205,6 +227,22 @@ def run_full(opts: RunOptions) -> RunResult:
                      details_path=path if both else None, corrections=corr)
 
 
+def _family_view(corr, folder: Path, model: str, family_name: str, say) -> None:
+    """Family findings (items k, q): this model's findings that other models' Corrections workbooks share."""
+    from . import family
+    say("Looking for other models of the family ...")
+    others = family.read_runs(folder, exclude_model=model)
+    if not others:
+        say("No other models' Corrections workbooks found: no Family findings sheet.")
+        return
+    corr.family_rows = family.build(corr, model, family_name, others)
+    fams = sorted({o.family for o in others if o.family})
+    corr.family_note = (f"Read {len(others)} other model(s) from {folder}: "
+                        + (", ".join(sorted(f"{o.model} ({o.family or 'family?'}, {o.run_date})" for o in others))
+                           or "none") + (f". Families: {', '.join(fams)}." if fams else ".")
+                        + f" This model: {model} (family {family_name or 'not known'}).")
+
+
 def corrections_path(out: Path, model: str) -> Path:
     """<model>_CORRECTIONS_<date>.xlsx next to the Details workbook; a time is added if that name is taken."""
     path = out.parent / corrections.file_name(model)
@@ -214,6 +252,51 @@ def corrections_path(out: Path, model: str) -> Path:
 
 
 # ---------------------------------------------------------------- inputs
+
+def _model_list_entry(given, model: str, sap):
+    """(model_list.Entry or None, Run info rows). Never stops the run: the list is optional."""
+    from . import model_list
+
+    try:
+        ml = model_list.load(given)
+    except Exception as e:  # noqa: BLE001 - shown on Run info
+        if given:
+            raise PipelineError(f"Can't read the model list {Path(given).name}: {e}") from e
+        return None, [("WARNING", f"Model list not read: {e}")]
+    if ml is None:
+        return None, [("Model list", "none found (optional)")]
+    material = _strip0(sap.header.get("material", "") or sap.header.get("file_material", ""))
+    entry = ml.find(model) if model else ml.find_material(material)
+    info = [("Model list", f"{ml.path.name}, {len(ml.entries)} models")]
+    info += [("WARNING", f"Model list: {p}") for p in ml.problems]
+    if entry is None:
+        info.append(("SAP material from the model list", f"{model or material or 'this model'} is not on the list"))
+        return None, info
+    how = f"{entry.material or 'none yet (#N/A)'}" + (f" ({entry.type_text})" if entry.type_text else "")
+    info.append(("SAP material from the model list", f"{entry.model} -> {how}"))
+    if entry.type_text:
+        info.append(("SAP material type", entry.type_text))
+    info.append(("Family (rtg_no)", entry.family or "not on the schedule"))
+    if material and entry.material and material != entry.material:
+        info.append(("WARNING", f"The SAP export is for material {material}, but the model list gives "
+                                f"{entry.material} for {entry.model}."))
+    return entry, info
+
+
+def _strip0(text) -> str:
+    from .normalize import normalize_part
+    return normalize_part(str(text or ""), strip_leading_zeros=True) if text else ""
+
+
+def sap_export_date(sap, path: Path) -> str:
+    """When the SAP data was pulled: the CS12 explosion date, else a date in the file name
+    (BOM_6010_100034797_20261204.xlsx), else the date the file was saved ("file saved")."""
+    d = getattr(sap, "explosion_date", None) or cs12_loader.date_from_name(Path(path).name)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    saved = raw_sheets.file_date(path)
+    return f"{saved[:10]} (file saved)" if saved != "unknown" else "unknown"
+
 
 def load_sap_any(path: Path, order_qty: float | None = None):
     """SAP input of either kind: a CS12 explosion (found by its 'Explosion level' header) or a

@@ -24,7 +24,10 @@ sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 def build_snapshot(out_dir: Path) -> dict:
     """Run the full pipeline (Layer 1 + Layer 2) on the synthetic files and snapshot the workbook."""
     import synthetic_boms as syn
+    from bom_compare import model_list
     from bom_compare.pipeline import RunOptions, run
+
+    model_list._places = lambda: []  # never a real model list from local\ in the golden file
     from bom_compare.validation import workbook_snapshot
 
     sap_path = out_dir / syn.SAP_FILE_NAME
