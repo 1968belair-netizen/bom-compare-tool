@@ -73,12 +73,20 @@ def test_corrections_workbook_layout(tmp_path):
     assert wb.sheetnames == ["Corrections", "Evidence"]
     ws = wb["Corrections"]
     cells = [[v for v in r] for r in ws.iter_rows(values_only=True)]
-    top = {r[0]: r[1] for r in cells[2:8] if r[0]}
+    assert cells[2][0] == "SAP export date" and cells[2][1] == "2026-12-04"  # from the file name, bold, on top
+    assert ws.cell(3, 2).font.b and ws.cell(3, 1).font.b
+    assert cells[3][0] == corrections.FRESHNESS and ws.cell(4, 1).font.b
+    assert cells[4][0] == corrections.PROPOSAL
+    top = {r[0]: r[1] for r in cells[5:12] if r[0]}
     assert top["Model"] == rg.MODEL and top["SAP material"] == rg.MATERIAL and top["Tool version"]
     assert any(r[0] == res.corrections.sentence for r in cells)
     h = next(i for i, r in enumerate(cells) if r[0] == "#")
-    assert list(cells[h][:8]) == corrections.COLUMNS
-    assert cells[h + 1][3] == 16 and cells[h + 1][5] == "Open"
+    assert list(cells[h][:10]) == corrections.COLUMNS
+    assert "Since previous export" not in cells[h]  # only when a previous Corrections file is given
+    first = dict(zip(corrections.COLUMNS, cells[h + 1]))
+    assert first["Clears"] == 16 and first["Status"] == "Open"
+    assert first["Confidence"] == "Judgment" and first["Checked by"] in (None, "")
+    assert first[corrections.WHAT].startswith("Fix on master BOM")
     assert any(r[0] == corrections.REMAINING_TITLE for r in cells)
     last = [r for r in cells if any(v not in (None, "") for v in r)][-1]
     assert last[1].endswith("parts match.") and str(res.corrections.matched) in last[1]
@@ -99,20 +107,25 @@ def test_status_read_back_from_previous_corrections(tmp_path):
     first = _run(tmp_path / "1", output="corrections").corrections_path
     wb = load_workbook(first)
     ws = wb["Corrections"]
+    col = {name: i for i, name in enumerate(corrections.COLUMNS)}
     for row in ws.iter_rows():
-        if row[7].value == "PACKAGING":
-            row[5].value, row[6].value = "Not an issue", "SAP keeps packaging apart"
-        if row[7].value == "QTY:80003000":
-            row[5].value = "Done"
-    ws.append([99, "Old correction", "", 1, "High", "Done", "fixed in PR3", "QTY:GONE"])
+        if row[col["Key"]].value == "PACKAGING":
+            row[col["Status"]].value, row[col["Notes"]].value = "Not an issue", "SAP keeps packaging apart"
+            row[col["Checked by"]].value = "Diego"
+        if row[col["Key"]].value == "QTY:80003000":
+            row[col["Status"]].value = "Done"
+    ws.append([99, "Old correction", "", 1, "High", "Exact", "Done", "", "fixed in PR3", "QTY:GONE"])
     wb.save(first)
     corr = _run(tmp_path / "2", output="corrections", previous_report=first).corrections
     by_key = {x.key: x for x in corr.rows}
     assert by_key["PACKAGING"].status == "Not an issue" and by_key["PACKAGING"].notes == "SAP keeps packaging apart"
+    assert by_key["PACKAGING"].checked_by == "Diego"
     assert by_key["QTY:80003000"].status == "Done"
     assert by_key[f"NO-RULE:CHANGE:{rg.CHANGE}"].status == "Open"
     gone = by_key["QTY:GONE"]
-    assert gone.what.startswith(corrections.NO_LONGER_FOUND) and gone.status == "Done" and gone.clears == 0
+    # a previous Corrections file of the same model: two-date Status (jacob 2026-12-07, item f)
+    assert gone.since == "Fixed since 2026-12-04" and gone.status == "Done" and gone.clears == 0
+    assert by_key["PACKAGING"].since == "Still open" and by_key[f"NO-RULE:CHANGE:{rg.CHANGE}"].since == "Still open"
 
 
 def test_sentence_wording():
@@ -256,3 +269,67 @@ def test_macola_leftovers_need_no_action(tmp_path):
 def test_quantity_wording_drops_equivalent_units():
     assert corrections._from_to(3, "PC", 4, "EA") == "from 3 to 4"
     assert corrections._from_to(3, "KG", 4, "EA") == "from 3 KG to 4 EA"
+
+
+# ---------------------------------------------------------------- v0.9.8 (jacob 2026-12-07)
+
+def test_two_date_status_all_still_open_and_fixed_rows(tmp_path):
+    """Same model, newer export: every row Still open; a row the newer export no longer has is Fixed and closed."""
+    first = _run(tmp_path / "1", output="corrections").corrections_path
+    wb = load_workbook(first)
+    ws = wb["Corrections"]
+    ws.append([99, "Proposal X", "why", 1, "High", "Exact", "Open", "", "", "QTY:GONE"])
+    wb.save(first)
+    res = _run(tmp_path / "2", output="corrections", previous_corrections=first)
+    corr = res.corrections
+    assert {x.since for x in corr.corrections + corr.remaining} == {"Still open"}
+    gone = [x for x in corr.gone if x.key == "QTY:GONE"][0]
+    assert gone.since == "Fixed since 2026-12-04" and gone.status == "Done"
+    assert "Closed automatically" in gone.notes
+    cells = [list(r) for r in load_workbook(res.corrections_path)["Corrections"].iter_rows(values_only=True)]
+    h = next(i for i, r in enumerate(cells) if r[0] == "#")
+    assert corrections.SINCE in cells[h]
+    assert any(r[0] == corrections.FIXED_PREFIX + "2026-12-04 (not in this SAP export)" for r in cells)
+    assert any(r[0] == "Compared with" and "SAP export 2026-12-04" in str(r[1]) for r in cells)
+
+
+def test_previous_corrections_of_another_model_is_refused(tmp_path):
+    import pytest
+    from bom_compare.pipeline import PipelineError
+    first = _run(tmp_path / "1", output="corrections").corrections_path
+    wb = load_workbook(first)
+    ws = wb["Corrections"]
+    for row in ws.iter_rows():
+        if row[0].value == "Model":
+            row[1].value = "2KES-05Y"
+    wb.save(first)
+    with pytest.raises(PipelineError, match="is for model 2KES-05Y"):
+        _run(tmp_path / "2", output="corrections", previous_corrections=first)
+
+
+def test_every_correction_has_a_confidence(tmp_path):
+    corr = _run(tmp_path, output="corrections").corrections
+    assert all(x.confidence in ("Exact", "Judgment") for x in corr.corrections + corr.remaining + corr.no_action)
+    by_cause = {x.cause: x.confidence for x in corr.corrections + corr.remaining}
+    assert by_cause[corrections.REMAINING] == "Exact" and by_cause[corrections.PACKAGING] == "Judgment"
+
+
+def test_duplicate_in_two_groups_is_one_high_row(tmp_path):
+    """Case 34703503 SE-B5 under 30809416 (500000037576) and 30800671 (500000037826): SAP 2, Macola 1."""
+    items = rg.items() + [
+        c.item(1, "0200", "80009416", "Terminal parts", phantom=True, chg="500000037576", vfrom=c.D(2026, 7, 1)),
+        c.item(2, "0010", "80703503", "Protection module SE-B5", chg="500000037576", vfrom=c.D(2026, 7, 1)),
+        c.item(1, "0210", "80000671", "Electrical parts", phantom=True, chg=rg.LATER_CHANGE, vfrom=rg.LATER_DATE),
+        c.item(2, "0010", "80703503", "Protection module SE-B5", chg=rg.LATER_CHANGE, vfrom=rg.LATER_DATE),
+    ]
+    tree = rg.MACOLA_TREE + [(1, "807035-03", "MODULE,PROT,SE-B5", "", 1, "EA", {})]
+    sap, mac = _files(tmp_path, rows=c.rows(rg.MATERIAL, rg.MATERIAL_DESC, items), tree=tree)
+    corr = run_full(RunOptions(sap_file=sap, macola_file=mac, model=rg.MODEL, out=tmp_path / "o",
+                               output="corrections")).corrections
+    dup = [x for x in corr.corrections if x.key == "DUP:80703503"]
+    assert len(dup) == 1 and dup[0].severity == "High" and dup[0].confidence == "Exact"
+    what = dup[0].what
+    assert ("Duplicate in SAP: 80703503 'Protection module SE-B5' under 80009416 (500000037576, 07/01/2026) and "
+            f"80000671 ({rg.LATER_CHANGE}, 09/01/2026); Macola has 1.") in what
+    assert "so SAP has 1 instead of 2" in what
+    assert not [x for x in corr.rows if x is not dup[0] and "80703503" in x.key]  # no other row for it

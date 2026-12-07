@@ -43,24 +43,40 @@ from .normalize import match_key
 
 SHEET = "Corrections"
 EVIDENCE = "Evidence"
-COLUMNS = ["#", "What to change in SAP", "Why", "Clears", "Severity", "Status", "Notes", "Key"]
+WHAT = "Proposed correction (fix on master BOM)"
+OLD_WHAT = "What to change in SAP"  # header of files written before v0.9.8 (read back)
+SINCE = "Since previous export"  # only when a previous Corrections file is given
+COLUMNS = ["#", WHAT, "Why", "Clears", "Severity", "Confidence", "Status", "Checked by", "Notes", "Key"]
+EXACT, JUDGMENT = "Exact", "Judgment"
+NEW, STILL_OPEN = "New", "Still open"
+FRESHNESS = "SAP is being corrected daily: re-export and rerun before acting on any row."
+PROPOSAL = "Every row is a proposal for the SAP team to confirm, never an instruction."
 EVIDENCE_COLUMNS = ["Correction #", "Part number", "Description", "Macola qty", "Macola unit", "SAP qty",
                     "SAP unit", "SAP path", "Change number", "Difference"]
 STATUS_CHOICES = ["Open", "Done", "Not an issue"]
-OPEN = "Open"
+OPEN, DONE = "Open", "Done"
+EXPORT_LABEL = "SAP export date"
+FIXED_PREFIX = "Fixed since "
 NO_LONGER_FOUND = "No longer found in this run."
 REMAINING_TITLE = "Remaining differences, one by one (review each)"
 
 # causes; ORDER is the assignment order (jacob's a-h, plus paint, group quantities and Macola leftovers,
 # from his review of the first Corrections file, 2026-12-04)
 NO_RULE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, REMAINING = "abcdefgh"
-PAINT, GROUP_QTY, NO_ACTION = "p", "q", "n"
-ORDER = [NO_RULE, PAINT, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, GROUP_QTY, NO_ACTION, REMAINING]
+PAINT, GROUP_QTY, NO_ACTION, DUPLICATE = "p", "q", "n", "u"
+ORDER = [NO_RULE, PAINT, DUPLICATE, EMPTIED, KIT, RENUMBERED, PACKAGING, OBSOLETE, UNITS, GROUP_QTY, NO_ACTION,
+         REMAINING]
 CAUSE_NAMES = {
     NO_RULE: "Group without selection rule", PAINT: "Paint", EMPTIED: "Emptied phantom", KIT: "Kit",
     RENUMBERED: "Renumbered part", PACKAGING: "Packaging", OBSOLETE: "Superseded / obsolete part",
     UNITS: "Unit problem", GROUP_QTY: "Quantities of one group", NO_ACTION: "No action (Macola leftover)",
-    REMAINING: "Individual difference",
+    REMAINING: "Individual difference", DUPLICATE: "Duplicate in SAP",
+}
+# Exact: follows from the part numbers and quantities of the two exports alone.
+# Judgment: the tool read descriptions or decided which rows belong together (jacob 2026-12-07, item e).
+CONFIDENCE = {
+    NO_RULE: JUDGMENT, PAINT: JUDGMENT, DUPLICATE: EXACT, EMPTIED: EXACT, KIT: JUDGMENT, RENUMBERED: JUDGMENT,
+    PACKAGING: JUDGMENT, OBSOLETE: EXACT, UNITS: EXACT, GROUP_QTY: EXACT, NO_ACTION: JUDGMENT, REMAINING: EXACT,
 }
 NO_ACTION_TITLE = "No action needed (Macola leftovers)"
 INFO = "Info"
@@ -89,6 +105,13 @@ class Correction:
     number: int = 0
     status: str = OPEN
     notes: str = ""
+    confidence: str = ""
+    checked_by: str = ""
+    since: str = ""  # New / Still open / Fixed since <date>, when a previous Corrections file is given
+
+    def __post_init__(self):
+        if not self.confidence and self.cause:
+            self.confidence = CONFIDENCE.get(self.cause, JUDGMENT)
 
     @property
     def clears(self) -> int:
@@ -106,6 +129,9 @@ class Corrections:
     converted: int  # of which after a unit conversion
     info: list  # (label, value) shown at the top
     sentence: str
+    export_date: str = ""  # SAP export date, bold at the top
+    previous: str = ""  # previous Corrections file compared with ("" = none: no 'Since previous export' column)
+    fixed_title: str = ""  # section title of the rows the newer export no longer shows
 
     @property
     def explained(self) -> int:
@@ -153,7 +179,10 @@ def _range(items: list) -> str:
 class _Sap:
     """SAP line facts: item numbers, change numbers and paths (CS12 items when the export has them)."""
 
-    def __init__(self, sap):
+    def __init__(self, sap, context: dict | None = None):
+        context = context or {}
+        self.family = _s(context.get("family"))
+        self.variant = _s(context.get("variant_type"))
         self.lines = sap.lines.set_index(sap.lines["line_id"].astype(int)) if not sap.lines.empty else sap.lines
         items = getattr(sap, "items", None)
         self.items = {}
@@ -176,6 +205,13 @@ class _Sap:
     def change(self, lid) -> str:
         r = self.items.get(int(lid)) if lid is not None else None
         return _s(r.get("change_from")) if r else ""
+
+    def valid_from(self, lid) -> str:
+        r = self.items.get(int(lid)) if lid is not None else None
+        v = r.get("valid_from") if r else None
+        if v is None or (isinstance(v, float) and pd.isna(v)):
+            return ""
+        return v.strftime("%m/%d/%Y") if hasattr(v, "strftime") else _s(v)
 
     def parent(self, lid):
         """The parent line (a Series) of an SAP line, or None."""
@@ -201,11 +237,15 @@ class _Sap:
             return ""
 
     def bom(self) -> str:
-        """Where the SAP team looks: the BOM in CS02 (CS03 to look only), or the order in CO03."""
-        if self.cs12:
-            return f"CS02 BOM {self.material}" if self.material else "CS02 BOM"
-        text = f"CS02 BOM {self.material}" if self.material else "CS02 BOM"
-        return text + (f" (production order {self.order} in CO03)" if self.order else "")
+        """Where the fix goes: the master BOM (jacob 2026-12-07: dependencies are fixed, so every correction is
+        "fix on master BOM"), with the family and the material it was seen on."""
+        text = "Fix on master BOM" + (f" of family {self.family}" if self.family else "")
+        seen = []
+        if self.material:
+            seen.append(f"{self.variant + ' ' if self.variant else ''}{self.material}")
+        if self.order and not self.cs12:
+            seen.append(f"production order {self.order}")
+        return text + (f" (seen on {', '.join(seen)})" if seen else "")
 
     def where(self, lid) -> str:
         """'item 0030' on a CS12 BOM, else the path on the order."""
@@ -298,9 +338,12 @@ def _descendant_leaves(lines: pd.DataFrame, roots: set) -> set:
 # ---------------------------------------------------------------- build
 
 def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: pd.DataFrame | None = None,
-          today: _dt.date | None = None) -> Corrections:
-    """Corrections for a finished report.ComparisonRun. previous: the Corrections sheet of the previous file."""
-    s = _Sap(sap)
+          today: _dt.date | None = None, context: dict | None = None) -> Corrections:
+    """Corrections for a finished report.ComparisonRun. previous: the Corrections sheet of the previous file
+    (read_sheet; its top block is in previous.attrs["info"]). context: sap_export_date, family, variant_type,
+    previous_name (all optional)."""
+    context = context or {}
+    s = _Sap(sap, context)
     l1 = pd.concat([run.side_by_side, run.packaging], ignore_index=True) \
         if not run.packaging.empty else run.side_by_side.reset_index(drop=True)
     statuses = l1["Status"] if not l1.empty else pd.Series(dtype=str)
@@ -359,8 +402,28 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
             take(c, ("L1", i), _row_evidence(rows[i], s))
         out.append(c)
 
-    # b. emptied phantoms
+    m_lines = macola.lines
+
+    # u. duplicates: the same SAP part under two different level-1 groups, more in total than Macola has
+    # (jacob 2026-12-07, item c; replaces the part's kit row)
     other_ids = order_issues.other_model_line_ids(run.other_model)
+    for key, lids in _duplicates(sap, s, other_ids).items():
+        m_qty = _macola_qty(m_lines, key)
+        s_qty = sum(_num(s.lines.loc[x, "qty_extended"]) or 0.0 for x in lids)
+        if not m_qty or s_qty <= m_qty + 1e-9:
+            continue
+        c = _duplicate(key, lids, m_qty, s_qty, s, run.kits)
+        for i in free_rows(lambda r: str(r["Part"]) == key):
+            take(c, ("L1", i), _row_evidence(rows[i], s))
+        for m_num, s_num, _n in run.kits:
+            if match_key(s_num) == key:
+                for i in free_rows(lambda r: r["Status"] == findings.KIT_CONTENTS
+                                   and f"SAP kit {s_num} " in _s(r.get("Note")) + " "):
+                    take(c, ("L1", i), _row_evidence(rows[i], s))
+        if c.ids:
+            out.append(c)
+
+    # b. emptied phantoms
     pairs_by_sap: dict = {}
     gm = run.group_map
     if gm is not None and not gm.empty and {"Macola number", "SAP number"} <= set(gm.columns):
@@ -438,6 +501,7 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         c = _replacement_pair(rows[n_row[0]], rows[o_row[0]], how, s)
         if c is None:
             continue
+        c.confidence = EXACT if how == "you confirmed the match" else JUDGMENT
         take(c, ("L1", n_row[0]), _row_evidence(rows[n_row[0]], s))
         take(c, ("L1", o_row[0]), _row_evidence(rows[o_row[0]], s))
         out.append(c)
@@ -454,6 +518,7 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
             if not m_row or not s_row:
                 continue
             c = _renumbered(rows[m_row[0]], rows[s_row[0]], confirmed, s)
+            c.confidence = EXACT if confirmed else JUDGMENT
             take(c, ("L1", m_row[0]), _row_evidence(rows[m_row[0]], s))
             take(c, ("L1", s_row[0]), _row_evidence(rows[s_row[0]], s))
             out.append(c)
@@ -478,6 +543,8 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
     for i in free_rows(lambda r: r["Status"] in obs):
         r = rows[i]
         c = _obsolete(r, s)
+        if "description" in _s(r.get("Note")).lower() or _s(r.get("Replaced by (from description)")):
+            c.confidence = JUDGMENT  # obsolete read from Macola's description, not its flags
         take(c, ("L1", i), _row_evidence(r, s))
         if r["Status"] == findings.SAP_OBSOLETE:
             for j in free_rows(lambda x: x["Status"] == findings.REPLACEMENT_NOT_IN_SAP
@@ -562,7 +629,10 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
     listed = out + remaining + no_action
     for n, c in enumerate(listed, start=1):
         c.number = n
-    gone = _read_back(listed, previous)
+    export_date = _s(context.get("sap_export_date"))
+    prev_info = dict(previous.attrs.get("info", {})) if previous is not None else {}
+    compared = previous is not None and not previous.empty and "Key" in previous
+    gone = _read_back(listed, previous, export_date if compared else None)
     for n, c in enumerate(gone, start=len(listed) + 1):
         c.number = n
 
@@ -571,14 +641,26 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
     info = [
         ("Model", _s(run.summary.get("model", ""))),
         ("SAP material", _s(run.summary.get("sap_material", "")) or s.material),
-        ("Date", (today or _dt.date.today()).strftime("%Y-%m-%d")),
+    ]
+    if s.variant or s.family:
+        info.append(("SAP material type", ", ".join(x for x in (s.variant, f"family {s.family}" if s.family else "")
+                                                     if x)))
+    info += [
+        ("Run date", (today or _dt.date.today()).strftime("%Y-%m-%d")),
         ("Tool version", __version__),
         ("Validation", run.validation),
     ]
+    previous_text = ""
+    if compared:
+        prev_date = _s(prev_info.get(EXPORT_LABEL)) or "unknown date"
+        previous_text = f"{_s(context.get('previous_name')) or 'previous Corrections file'} (SAP export {prev_date})"
+        info.append(("Compared with", previous_text))
     n_none = sum(c.clears for c in no_action)
     return Corrections(corrections=out, remaining=remaining, no_action=no_action, gone=gone, total=total,
                        matched=matched, converted=converted, info=info,
-                       sentence=sentence(len(out), explained, total, matched, n_none))
+                       sentence=sentence(len(out), explained, total, matched, n_none),
+                       export_date=export_date, previous=previous_text,
+                       fixed_title=f"{FIXED_PREFIX}{export_date or 'this export'} (not in this SAP export)")
 
 
 def sentence(n: int, explained: int, total: int, matched: int = 0, no_action: int = 0) -> str:
@@ -633,6 +715,56 @@ def _no_rule(key: str, groups: list, s: _Sap) -> Correction:
     else:
         why = "These groups are for other models and have no rule, so every compressor built from this BOM gets them."
     return Correction(NO_RULE, key, what, why, "High")
+
+
+def _duplicates(sap, s: _Sap, other_ids: set) -> dict:
+    """{part key: [SAP line ids]} for parts (lines with no components) that sit under two or more different
+    level-1 groups. Lines under groups left out of the comparison don't count."""
+    if sap.lines.empty:
+        return {}
+    by_part: dict = {}
+    for r in sap.lines.itertuples():
+        lid = int(r.line_id)
+        if lid in other_ids or bool(r.has_children) or r.parent_line_id is None or pd.isna(r.parent_line_id):
+            continue
+        by_part.setdefault(str(r.part), []).append(lid)
+    out = {}
+    for key, lids in by_part.items():
+        tops = {int(s.top(x).name) for x in lids}
+        if len(tops) >= 2:
+            out[key] = lids
+    return out
+
+
+def _macola_qty(m_lines: pd.DataFrame, key: str) -> float:
+    """Macola's quantity per compressor of a part: its active lines with no components."""
+    if m_lines.empty:
+        return 0.0
+    hit = m_lines[(m_lines["part"].astype(str) == key) & ~m_lines["is_inactive"].fillna(False).astype(bool)]
+    return float(sum(_num(v) or 0.0 for v in hit["qty_extended"]))
+
+
+def _duplicate(key: str, lids: list, m_qty: float, s_qty: float, s: _Sap, kits) -> Correction:
+    first = s.lines.loc[lids[0]]
+    num = _s(first.get("part_original")) or key
+    desc = _s(first.get("description"))
+    places = []
+    for lid in lids:
+        top = s.top(lid)
+        stamp = ", ".join(x for x in (s.change(lid) or s.change(top.name), s.valid_from(lid) or s.valid_from(top.name))
+                          if x)
+        text = f"{_s(top['part_original']) or _s(top['part'])}" + (f" ({stamp})" if stamp else "")
+        if text not in places:
+            places.append(text)
+    under = " and ".join(places) if len(places) <= 2 else ", ".join(places[:-1]) + " and " + places[-1]
+    kit = next((m for m, sn, _n in kits if match_key(sn) == key), "")
+    what = (f"{s.bom()}: Duplicate in SAP: {num} '{desc}' under {under}; Macola has {m_qty:g}. "
+            f"Proposal: keep it in one group only, so SAP has {m_qty:g} instead of {s_qty:g}.")
+    if kit:
+        what += f" (SAP lists it as one part; Macola group {kit} holds its contents, see Evidence.)"
+    why = (f"The same part is in two different groups in SAP, so {s_qty:g} are issued per compressor where "
+           f"Macola has {m_qty:g}.")
+    return Correction(DUPLICATE, f"DUP:{key}", what, why, "High")
 
 
 def _paint(prs: list, s: _Sap) -> Correction:
@@ -830,9 +962,13 @@ def _remaining(r, s: _Sap) -> Correction:
         _s(r.get("Note")) or "The two systems differ on this part.", _s(r.get("Severity")) or "Review")
 
 
-def _read_back(current: list, previous: pd.DataFrame | None) -> list:
-    """Status and Notes from the previous Corrections sheet, by Key. Answered rows not found any more are
-    returned (listed at the bottom) so no answer is lost."""
+def _read_back(current: list, previous: pd.DataFrame | None, export_date: str | None = None) -> list:
+    """Status, Checked by and Notes from the previous Corrections sheet, by Key.
+
+    export_date given (a previous Corrections file is compared, jacob 2026-12-07 item f): every current row gets
+    'Since previous export' = New or Still open, and every row the previous file still had open that this run
+    no longer finds is returned as "Fixed since <export_date>" and closed (Status Done when it was Open).
+    Without export_date only answered rows not found any more are returned, so no answer is lost."""
     if previous is None or previous.empty or "Key" not in previous:
         return []
     answers = {}
@@ -840,23 +976,44 @@ def _read_back(current: list, previous: pd.DataFrame | None) -> list:
         key = _s(p.get("Key"))
         if key:
             answers[key] = p
+    compare = export_date is not None
     keys = set()
     for c in current:
         keys.add(c.key)
         a = answers.get(c.key)
+        if compare:
+            c.since = STILL_OPEN if a is not None and not _was_fixed(a) else NEW
         if a is not None:
             c.status = _s(a.get("Status")) or OPEN
             c.notes = _s(a.get("Notes"))
+            c.checked_by = _s(a.get("Checked by"))
     gone = []
+    fixed_text = f"Fixed since {export_date}" if export_date else "Fixed since this export"
     for key, a in answers.items():
         status, notes = _s(a.get("Status")), _s(a.get("Notes"))
-        if key in keys or not (notes or (status and status != OPEN)):
+        if key in keys:
             continue
-        what = _s(a.get("What to change in SAP"))
-        if not what.startswith(NO_LONGER_FOUND):
+        what = _s(a.get(WHAT)) or _s(a.get(OLD_WHAT))
+        answered = bool(notes or (status and status != OPEN))
+        if compare and not _was_fixed(a) and not what.startswith(NO_LONGER_FOUND):
+            closed = f"Closed automatically: not in the SAP export of {export_date or 'this run'}."
+            gone.append(Correction("", key, what, _s(a.get("Why")), _s(a.get("Severity")),
+                                   status=DONE if status in ("", OPEN) else status,
+                                   notes=f"{notes} {closed}".strip(), confidence=_s(a.get("Confidence")),
+                                   checked_by=_s(a.get("Checked by")), since=fixed_text))
+            continue
+        if not answered:
+            continue
+        if not what.startswith(NO_LONGER_FOUND) and not _was_fixed(a):
             what = f"{NO_LONGER_FOUND} Was: {what}"
-        gone.append(Correction("", key, what, _s(a.get("Why")), "", status=status or OPEN, notes=notes))
+        gone.append(Correction("", key, what, _s(a.get("Why")), "", status=status or OPEN, notes=notes,
+                               confidence=_s(a.get("Confidence")), checked_by=_s(a.get("Checked by")),
+                               since=_s(a.get(SINCE))))
     return gone
+
+
+def _was_fixed(a) -> bool:
+    return _s(a.get(SINCE)).startswith("Fixed since")
 
 
 # ---------------------------------------------------------------- read back
@@ -877,13 +1034,33 @@ def read_sheet(path) -> pd.DataFrame | None:
         return None
     header = [_s(v) for v in rows[h]]
     body = [[_s(v) for v in r[:len(header)]] + [""] * (len(header) - len(r)) for r in rows[h + 1:]]
-    return pd.DataFrame([b for b in body if any(b)], columns=header)
+    frame = pd.DataFrame([b for b in body if any(b)], columns=header)
+    info = {}
+    for r in rows[:h]:
+        if r and len(r) > 1 and _s(r[0]) and _s(r[1]):
+            info[_s(r[0])] = _s(r[1])
+    frame.attrs["info"] = info
+    return frame
+
+
+def previous_model(previous: pd.DataFrame | None) -> str:
+    """The model a previous Corrections sheet was made for ("" when not known)."""
+    return _s(dict(previous.attrs.get("info", {})).get("Model")) if previous is not None else ""
 
 
 # ---------------------------------------------------------------- Excel
 
-WIDTHS = {"#": 6, "What to change in SAP": 70, "Why": 46, "Clears": 9, "Severity": 11, "Status": 14,
-          "Notes": 30, "Key": 24}
+WIDTHS = {"#": 6, WHAT: 70, "Why": 46, "Clears": 9, "Severity": 11, "Confidence": 12, "Status": 14,
+          "Checked by": 14, SINCE: 16, "Notes": 30, "Key": 24}
+
+
+def columns(corr: Corrections) -> list:
+    """The Corrections sheet's columns; 'Since previous export' only when a previous file was compared."""
+    if not corr.previous:
+        return list(COLUMNS)
+    cols = list(COLUMNS)
+    cols.insert(cols.index("Status"), SINCE)
+    return cols
 EVIDENCE_WIDTHS = {"Correction #": 11, "Part number": 16, "Description": 34, "Macola qty": 11, "Macola unit": 9,
                    "SAP qty": 11, "SAP unit": 9, "SAP path": 50, "Change number": 16, "Difference": 40}
 
@@ -904,12 +1081,18 @@ def write_workbook(corr: Corrections, path) -> Path:
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    cols = columns(corr)
     wb = Workbook()
     ws = wb.active
     ws.title = SHEET
-    rp._title_band(ws, "One row per change to make in SAP, the one that clears the most differences first. "
-                       "The 'Evidence' sheet lists the lines each correction explains.", len(COLUMNS))
-    r = 3
+    rp._title_band(ws, "One row per proposed fix on the master BOM, the one that clears the most differences first. "
+                       "The 'Evidence' sheet lists the lines each correction explains.", len(cols))
+    # freshness first (jacob 2026-12-07, item f): the SAP export date in bold, and the daily-correction warning
+    ws.cell(3, 1, EXPORT_LABEL).font = Font(name=rp.FONT, size=12, bold=True)
+    ws.cell(3, 2, corr.export_date or "unknown").font = Font(name=rp.FONT, size=12, bold=True)
+    ws.cell(4, 1, FRESHNESS).font = Font(name=rp.FONT, size=11, bold=True, color=rp.BANNER_RED)
+    ws.cell(5, 1, PROPOSAL).font = Font(name=rp.FONT, size=10, bold=True)
+    r = 6
     for label, value in corr.info:
         ws.cell(r, 1, label).font = Font(name=rp.FONT, size=10, bold=True)
         ws.cell(r, 2, value)
@@ -918,7 +1101,7 @@ def write_workbook(corr: Corrections, path) -> Path:
     c.font = Font(name=rp.FONT, size=12, bold=True, color=rp.TITLE_COLOR)
     r += 2
     header_row = r
-    for i, name in enumerate(COLUMNS, start=1):
+    for i, name in enumerate(cols, start=1):
         rp._header_cell(ws.cell(header_row, i, name))
     ws.row_dimensions[header_row].height = 30
 
@@ -938,18 +1121,23 @@ def write_workbook(corr: Corrections, path) -> Path:
                 cell.border = rp.BOX
                 cell.alignment = Alignment(vertical="top", wrap_text=False)
 
+    wrap = {cols.index(x) + 1 for x in (WHAT, "Why", "Notes")}
+
     def put(c: Correction) -> None:
-        ws.append([c.number, c.what, c.why, c.clears if c.cause else "", c.severity, c.status, c.notes, c.key])
+        values = {"#": c.number, WHAT: c.what, "Why": c.why, "Clears": c.clears if c.cause else "",
+                  "Severity": c.severity, "Confidence": c.confidence, "Status": c.status, "Checked by": c.checked_by,
+                  SINCE: c.since, "Notes": c.notes, "Key": c.key}
+        ws.append([values[k] for k in cols])
         row = ws[ws.max_row]
         for cell in row:
             cell.border = rp.BOX
-            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 3, 7))
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in wrap)
         color = (rp.BLUE if c.severity == INFO else rp.SEVERITY_FILL.get(c.severity)) if c.severity else None
         if color:
-            row[COLUMNS.index("Severity")].fill = PatternFill("solid", fgColor=color)
-        row[COLUMNS.index("Key")].font = Font(name=rp.FONT, size=10, color="808080")
+            row[cols.index("Severity")].fill = PatternFill("solid", fgColor=color)
+        row[cols.index("Key")].font = Font(name=rp.FONT, size=10, color="808080")
         if c.number in first_ev:
-            link = row[COLUMNS.index("Clears")]
+            link = row[cols.index("Clears")]
             link.hyperlink = f"#'{EVIDENCE}'!A{first_ev[c.number]}"
             link.font = Font(name=rp.FONT, size=10, color=rp.LINK_FONT_COLOR, underline="single")
 
@@ -967,9 +1155,16 @@ def write_workbook(corr: Corrections, path) -> Path:
         section(NO_ACTION_TITLE)
         for c in corr.no_action:
             put(c)
-    if corr.gone:
+    fixed = [c for c in corr.gone if c.since.startswith("Fixed since") and corr.previous
+             and c.notes.endswith("not in the SAP export of " + (corr.export_date or "this run") + ".")]
+    older = [c for c in corr.gone if c not in fixed]
+    if fixed:
+        section(corr.fixed_title)
+        for c in fixed:
+            put(c)
+    if older:
         section("Answered earlier, not found in this run")
-        for c in corr.gone:
+        for c in older:
             put(c)
     ws.append([])
     ws.append(["", f"{_plural(corr.matched, 'part')} match"
@@ -977,12 +1172,12 @@ def write_workbook(corr: Corrections, path) -> Path:
     ws.cell(ws.max_row, 2).font = Font(name=rp.FONT, size=11, bold=True, color=rp.BANNER_GREEN)
     last = ws.max_row
 
-    col = get_column_letter(COLUMNS.index("Status") + 1)
+    col = get_column_letter(cols.index("Status") + 1)
     dv = DataValidation(type="list", formula1='"' + ",".join(STATUS_CHOICES) + '"', allow_blank=True,
                         showErrorMessage=True, errorTitle="Status", error="Choose Open, Done or Not an issue.")
     ws.add_data_validation(dv)
     dv.add(f"{col}{header_row + 1}:{col}{last + 100}")
-    for i, name in enumerate(COLUMNS, start=1):
+    for i, name in enumerate(cols, start=1):
         ws.column_dimensions[get_column_letter(i)].width = WIDTHS[name]
     for i, name in enumerate(EVIDENCE_COLUMNS, start=1):
         ev.column_dimensions[get_column_letter(i)].width = EVIDENCE_WIDTHS[name]

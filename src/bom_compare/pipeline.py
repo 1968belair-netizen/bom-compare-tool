@@ -92,6 +92,7 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Reading the SAP export ...")
     sap = load_sap_any(sap_file, order_qty=opts.order_qty)
     model = opts.live_model or opts.model or sap.header.get("file_model", "")
+    model_context: dict = {}
 
     say("Reading Macola ...")
     extra_info = []
@@ -108,6 +109,8 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
+    export_date = sap_export_date(sap, sap_file)
+    extra_info.append(("SAP export date", export_date))
     status = configuration.classify(sap, opts.configurable_material, opts.configured_material)
     extra_info += status.info
     if getattr(sap, "format", "") == "CS12":
@@ -155,17 +158,24 @@ def run_full(opts: RunOptions) -> RunResult:
     )
 
     say("Finding the corrections ...")
-    previous_corr = None
+    previous_corr, previous_name = None, ""
     for prev in (opts.previous_report, opts.previous_corrections):
         if prev and previous_corr is None:
             try:
                 previous_corr = corrections.read_sheet(_existing(prev, "previous Corrections file"))
+                previous_name = Path(prev).name
             except PipelineError:
                 raise
             except Exception as e:  # noqa: BLE001 - shown to the user
                 raise PipelineError(f"Can't read the previous Corrections file {Path(prev).name}: {e}") from e
+    prev_model = corrections.previous_model(previous_corr)
+    if prev_model and model and order_issues.model_key(prev_model) != order_issues.model_key(model):
+        raise PipelineError(f"The previous Corrections file {previous_name} is for model {prev_model}, not {model}. "
+                            "Pick the previous Corrections file of the same model.")
+    context = {"sap_export_date": export_date, "previous_name": previous_name}
+    context.update(model_context or {})
     try:
-        corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches)
+        corr = corrections.build(result, macola, sap, previous_corr, l2.part_matches, context=context)
     except corrections.CorrectionsError as e:
         raise PipelineError(f"Corrections check failed, a difference is not explained exactly once: {e}") from e
 
@@ -214,6 +224,16 @@ def corrections_path(out: Path, model: str) -> Path:
 
 
 # ---------------------------------------------------------------- inputs
+
+def sap_export_date(sap, path: Path) -> str:
+    """When the SAP data was pulled: the CS12 explosion date, else a date in the file name
+    (BOM_6010_100034797_20261204.xlsx), else the date the file was saved ("file saved")."""
+    d = getattr(sap, "explosion_date", None) or cs12_loader.date_from_name(Path(path).name)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    saved = raw_sheets.file_date(path)
+    return f"{saved[:10]} (file saved)" if saved != "unknown" else "unknown"
+
 
 def load_sap_any(path: Path, order_qty: float | None = None):
     """SAP input of either kind: a CS12 explosion (found by its 'Explosion level' header) or a
