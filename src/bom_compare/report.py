@@ -1601,6 +1601,11 @@ def _summary_sheet(wb, run: ComparisonRun) -> None:
         ("Macola source", info.get("Macola source", "")),
         ("As-of date (Macola)", s.get("as_of", "")),
         ("SAP material", s.get("sap_material", "")),
+        ("SAP material type / family", ", ".join(x for x in (
+            info.get("SAP material type", ""),
+            f"family {info['Family (rtg_no)']} (rtg_no)" if info.get("Family (rtg_no)", "") not in
+            ("", "not on the schedule") else "") if x)),
+        ("SAP export date", info.get("SAP export date", "")),
         ("SAP order / plant", " / ".join(x for x in (s.get("sap_order", ""), s.get("sap_plant", "")) if x)),
         ("SAP file", s.get("sap_file", "")),
         ("Input lines (Macola / SAP)", f"{s.get('macola_lines', '')} / {s.get('sap_lines', '')}"),

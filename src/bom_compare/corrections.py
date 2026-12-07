@@ -412,6 +412,12 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
         s_qty = sum(_num(s.lines.loc[x, "qty_extended"]) or 0.0 for x in lids)
         if not m_qty or s_qty <= m_qty + 1e-9:
             continue
+        per_group: dict = {}
+        for x in lids:
+            top = int(s.top(x).name)
+            per_group[top] = per_group.get(top, 0.0) + (_num(s.lines.loc[x, "qty_extended"]) or 0.0)
+        if not any(abs(s_qty - q - m_qty) < 1e-9 for q in per_group.values()):
+            continue  # not a copy: no one group's quantity is the surplus (e.g. a screw 16 + 2 vs 17)
         c = _duplicate(key, lids, m_qty, s_qty, s, run.kits)
         for i in free_rows(lambda r: str(r["Part"]) == key):
             take(c, ("L1", i), _row_evidence(rows[i], s))
@@ -466,7 +472,7 @@ def build(run, macola, sap, previous: pd.DataFrame | None = None, part_matches: 
     for m_num, s_num, n in run.kits:
         c = Correction(
             KIT, f"KIT:{match_key(m_num)}:{match_key(s_num)}",
-            f"CS03 BOM of kit {s_num}: check it holds the {_plural(n, 'part')} of Macola group {m_num} with the "
+            f"Check on the master BOM of kit {s_num} (CS03): it should hold the {_plural(n, 'part')} of Macola group {m_num} with the "
             "same quantities (see Evidence).",
             f"SAP lists {s_num} as one part, so what is inside it can't be compared from this export.", "Review")
         for i in free_rows(lambda r: r["Status"] == findings.KIT_CONTENTS
@@ -885,7 +891,8 @@ def _renumbered(m, sp, confirmed: bool, s: _Sap) -> Correction:
     first = ("Nothing to change if they are the same part: " if not qty_differs else "") + \
         f"confirm SAP {s_num} is Macola {m_num} ('Cross-reference' sheet of the Details report)"
     if qty_differs:
-        first += (f"; then {s.bom()} → {s.where(sap_ids[0]) if sap_ids else s_num}: change the quantity of {s_num} "
+        bom = s.bom()
+        first += (f"; then {bom[0].lower() + bom[1:]} → {s.where(sap_ids[0]) if sap_ids else s_num}: change the quantity of {s_num} "
                   f"{_from_to(f'{sq:g}', su, f'{mq:g}', mu)}, or confirm SAP is right")
     why = ("The same part has a different number in each system"
            + (" (you confirmed the match)" if confirmed else " (suggested: same description)")

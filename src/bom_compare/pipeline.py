@@ -63,7 +63,7 @@ class RunOptions:
     # the form and the command line default to "corrections" (Corrections only)
     output: str = corrections.OUTPUT_BOTH
     previous_corrections: Path | str | None = None  # earlier Corrections file (Status / Notes read back)
-
+    model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in local
 
 @dataclass
 class RunResult:
@@ -93,6 +93,13 @@ def run_full(opts: RunOptions) -> RunResult:
     sap = load_sap_any(sap_file, order_qty=opts.order_qty)
     model = opts.live_model or opts.model or sap.header.get("file_model", "")
     model_context: dict = {}
+    configured = opts.configured_material
+    entry, ml_info = _model_list_entry(opts.model_list, model, sap)
+    if entry is not None:
+        model = model or entry.model
+        if not configured and entry.material:
+            configured = entry.material  # filled in from the model list (item a)
+        model_context = {"family": entry.family, "variant_type": entry.type_text}
 
     say("Reading Macola ...")
     extra_info = []
@@ -109,9 +116,10 @@ def run_full(opts: RunOptions) -> RunResult:
         if as_of and "as_of" not in inspect.signature(load_macola_frame).parameters:
             macola.warnings.append("As-of date given, but this build's Macola file loader can't filter by date.")
     extra_info.append(("SAP file", sap_file.name))
+    extra_info += ml_info
     export_date = sap_export_date(sap, sap_file)
     extra_info.append(("SAP export date", export_date))
-    status = configuration.classify(sap, opts.configurable_material, opts.configured_material)
+    status = configuration.classify(sap, opts.configurable_material, configured)
     extra_info += status.info
     if getattr(sap, "format", "") == "CS12":
         base = sap.header.get("base_qty")
@@ -224,6 +232,41 @@ def corrections_path(out: Path, model: str) -> Path:
 
 
 # ---------------------------------------------------------------- inputs
+
+def _model_list_entry(given, model: str, sap):
+    """(model_list.Entry or None, Run info rows). Never stops the run: the list is optional."""
+    from . import model_list
+
+    try:
+        ml = model_list.load(given)
+    except Exception as e:  # noqa: BLE001 - shown on Run info
+        if given:
+            raise PipelineError(f"Can't read the model list {Path(given).name}: {e}") from e
+        return None, [("WARNING", f"Model list not read: {e}")]
+    if ml is None:
+        return None, [("Model list", "none found (optional)")]
+    material = _strip0(sap.header.get("material", "") or sap.header.get("file_material", ""))
+    entry = ml.find(model) if model else ml.find_material(material)
+    info = [("Model list", f"{ml.path.name}, {len(ml.entries)} models")]
+    info += [("WARNING", f"Model list: {p}") for p in ml.problems]
+    if entry is None:
+        info.append(("SAP material from the model list", f"{model or material or 'this model'} is not on the list"))
+        return None, info
+    how = f"{entry.material or 'none yet (#N/A)'}" + (f" ({entry.type_text})" if entry.type_text else "")
+    info.append(("SAP material from the model list", f"{entry.model} -> {how}"))
+    if entry.type_text:
+        info.append(("SAP material type", entry.type_text))
+    info.append(("Family (rtg_no)", entry.family or "not on the schedule"))
+    if material and entry.material and material != entry.material:
+        info.append(("WARNING", f"The SAP export is for material {material}, but the model list gives "
+                                f"{entry.material} for {entry.model}."))
+    return entry, info
+
+
+def _strip0(text) -> str:
+    from .normalize import normalize_part
+    return normalize_part(str(text or ""), strip_leading_zeros=True) if text else ""
+
 
 def sap_export_date(sap, path: Path) -> str:
     """When the SAP data was pulled: the CS12 explosion date, else a date in the file name

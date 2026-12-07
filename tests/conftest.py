@@ -27,6 +27,13 @@ def run(macola, sap):
 
 
 @pytest.fixture(autouse=True)
+def _no_local_model_list(monkeypatch):
+    """Tests never read a real model list from local\ (or config.local.ini) on the laptop."""
+    from bom_compare import model_list
+    monkeypatch.setattr(model_list, "_places", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _logs_in_tmp(tmp_path_factory, monkeypatch):
     """The form and app write bomcompare_log.txt / bomcompare_crash.txt; keep them out of local\\."""
     logdir = tmp_path_factory.mktemp("bomcompare_logs")

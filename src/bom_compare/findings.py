@@ -331,6 +331,8 @@ def _replacement(p: str, old_lines: pd.DataFrame, active: pd.DataFrame, by_part:
         if end is None or pd.isna(end) or "start_date" not in active:
             continue
         sib = siblings(line)
+        if sib.empty:  # an old line alone under its parent (apply() on no rows gives no Series)
+            continue
         hit = sib[sib["start_date"].apply(lambda d: d is not None and not pd.isna(d) and d == end)]
         if len(set(hit["part"])) == 1:
             r = hit.iloc[0]
