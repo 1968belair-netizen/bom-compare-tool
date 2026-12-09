@@ -94,7 +94,8 @@ def test_load_model_passes_model_and_as_of():
     conn = FakeConnection(syn.macola_query_result())
     bom = load_model(syn.MACOLA_MODEL, as_of="2026-12-03", connection=conn)
     sql, params = conn.executed[0]
-    assert params == [syn.MACOLA_MODEL, dt.date(2026, 12, 3)]
+    assert params == [syn.MACOLA_MODEL, "20261203"]
+    assert all(isinstance(p, str) for p in params)  # legacy driver can't bind dates
     assert "bmprdstr_sql" in sql
     assert bom.model == syn.MACOLA_MODEL and bom.as_of == dt.date(2026, 12, 3)
     assert len(bom.lines) == len(syn.macola_query_result())
@@ -105,7 +106,7 @@ def test_load_model_passes_model_and_as_of():
 def test_load_model_defaults_to_today_and_warns_when_empty():
     conn = FakeConnection(syn.macola_query_result().iloc[0:0])
     bom = load_model("NOPE", connection=conn)
-    assert conn.executed[0][1] == ["NOPE", dt.date.today()]
+    assert conn.executed[0][1] == ["NOPE", dt.date.today().strftime("%Y%m%d")]
     assert any("no BOM lines" in w for w in bom.warnings)
 
 
