@@ -8,7 +8,7 @@
      1. the top model item number, exactly as stored in Macola (with dashes),
         e.g. from the model search query;
      2. the as-of date (plan 9.6): lines count as active when they are in date
-        on that day. Pass None for today.
+        on that day, as text 'YYYYMMDD'. Pass None for today.
 
    Notes
    - Item numbers are CHAR(30), left-justified, padded with trailing spaces,

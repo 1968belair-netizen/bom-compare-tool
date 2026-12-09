@@ -68,6 +68,7 @@ jobs:
           "RELEASE=$release" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "zip=$name release=$release"
       - uses: actions/upload-artifact@v4
+        continue-on-error: true  # artifact storage quota must not block the release
         with:
           name: BOMCompare-windows
           path: ${{ env.ZIP }}

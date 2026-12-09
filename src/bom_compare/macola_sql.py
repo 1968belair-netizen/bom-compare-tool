@@ -345,7 +345,9 @@ def load_model(model: str, as_of: _dt.date | str | None = None, connection=None,
         raise ValueError("No Macola model given.")
     as_of = to_date(as_of) if as_of is not None else _dt.date.today()
     cfg_dir = sql_dir or (cfg or {}).get("sql_dir")
-    frame = _run(sql_text(EXPLOSION_SQL, cfg_dir), [model, as_of], connection, cfg)
+    # Every parameter is plain text: the legacy "SQL Server" ODBC driver can't bind a
+    # date (HYC00 "Optional feature not implemented"). 'YYYYMMDD' casts safely in SQL.
+    frame = _run(sql_text(EXPLOSION_SQL, cfg_dir), [model, as_of.strftime("%Y%m%d")], connection, cfg)
     bom = load_macola_frame(frame, model=model, as_of=as_of)
     if frame.empty:
         bom.warnings.append(f"Macola returned no BOM lines for model {model}.")
