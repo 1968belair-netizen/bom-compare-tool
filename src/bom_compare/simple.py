@@ -25,7 +25,18 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
    is the parent's with the first digit changed to 5 (any 2-digit suffix) with RAW / CSTG / CASTING in
    the description. Anything else inside a SAP single-part kit stays Check.
 6. A part in several places gets its totals on each row ('In 3 places: Macola 7, SAP 3'); the same note
-   is not repeated on every row.
+   is not repeated on every row. Macola lines inside a part that SAP lists as ONE part (kit, packaging
+   group without contents in the export) are Check 'Inside SAP ...' and left out of the totals.
+7. Same description, different numbers (labels, groups): a Macola-only and a SAP-only line whose
+   descriptions are at least DESC_MATCH_MIN alike are proposed as one part (orange, confirm). A pair of
+   groups keeps the SAP group's parts directly under the paired row.
+8. Macola placeholders ('EMPTY PHANTOM', 'NO SELECTION') and lines marked OBSOLETE / OBS at the start
+   (no replacement named) with no SAP counterpart are Explained: not needed in SAP.
+9. Every quantity difference says 'Macola 2, SAP 1 (Macola is 2x)'; when all parts of a group differ by the
+   same factor the group header says it is likely a selection / configuration difference.
+10. SAP-only 'Reman ...' option groups are known (awaiting dependency changes on the master BOM): one
+    orange header row at the end, the lines below it, folded in an Excel outline group.
+Every row shows its parent on each BOM ('Macola parent', 'SAP parent'), so no line is an orphan.
 
 Raw numbers, descriptions and quantities are never changed. Every active Macola line, every inactive
 Macola line (at the end, grey) and every SAP line appears exactly once; the build stops otherwise.
@@ -70,10 +81,11 @@ MEANING = {
     NOT_USED: "Not used in this comparison (hollowed paint phantom, other model, inactive in Macola).",
 }
 
-COLUMNS = ["Lvl", "Macola number", "Macola description", "Macola qty", "Macola unit",
-           "Lvl ", "SAP number", "SAP description", "SAP qty", "SAP unit",
+COLUMNS = ["Lvl", "Macola number", "Macola description", "Macola qty", "Macola unit", "Macola parent",
+           "Lvl ", "SAP number", "SAP description", "SAP qty", "SAP unit", "SAP parent",
            "Result", "Reason", "Macola line", "SAP line"]
-NM = 5  # Macola block width
+NM = 6  # Macola block width
+TOP_LEVEL = "(top level)"
 
 PACKAGING_NOTE = ("Packaging: differences may be expected (e.g. BITZER Germany uses a sticker or label "
                   "BITZER US does not). Review separately, lower priority.")
@@ -93,6 +105,16 @@ RAW_WORDS = re.compile(r"\bRAW\b|\bCSTG\b|\bCASTING\b")
 MACHINING_RAW_TAG = "Macola machining/raw-casting step"
 _BASE = re.compile(r"^(\d)(\d{5})-(\d{2})$")
 
+# Rule 7: a Macola-only and a SAP-only line with (nearly) the same description are proposed as one part
+DESC_MATCH_MIN = 0.95
+# Rule 8: Macola placeholders and obsolete lines with no SAP counterpart
+PLACEHOLDER_WORDS = re.compile(r"EMPTY PHANTOM|NO SELECTION")
+OBSOLETE_START = re.compile(r"^(?:OBSOLETE|OBS)\b")
+PLACEHOLDER_REASON = "Macola placeholder / obsolete line, not needed in SAP."
+# Rule 10: SAP-only Reman option groups (known; awaiting dependency changes on the master BOM)
+REMAN_WORDS = re.compile(r"^REMAN\b")
+REMAN_LINE = "Reman option group: awaiting dependency changes on the master BOM; not in Macola."
+
 
 class SimpleCheckError(AssertionError):
     """An input line is missing from the simple Side by side, or listed twice."""
@@ -107,6 +129,8 @@ class Row:
     status: str = ""  # the detailed status it came from
     notes: list = field(default_factory=list)
     superseded: bool = False  # SAP uses the old number, Macola the replacement: Check, totals kept apart
+    in_sap_part: bool = False  # Macola line inside a part SAP lists as one part: left out of the totals
+    title: str = ""  # a header row with no line (the Reman block)
 
     @property
     def one_sided(self) -> bool:
@@ -675,7 +699,7 @@ def _rule_totals(rows: list, links: list) -> list:
     fam = _Families(links)
     places: dict = {}
     for i, r in enumerate(rows):
-        if r.is_group() or r.result == NOT_USED or r.reason.startswith(MACHINING_RAW_TAG):
+        if r.is_group() or r.result == NOT_USED or r.reason.startswith(MACHINING_RAW_TAG) or r.in_sap_part:
             continue
         for k in {r.key("Macola"), r.key("SAP")} - {""}:
             places.setdefault(fam.find(k), set()).add(i)
@@ -718,6 +742,195 @@ def _rule_totals(rows: list, links: list) -> list:
     return rows
 
 
+# ---------------------------------------------------------------- rule 7: same description, different numbers
+
+def _level(line) -> int:
+    return int(line["level"])
+
+
+def _sap_part_host(rows: list, r: Row):
+    """For a Macola-only row: the row of its nearest Macola ancestor that is on both BOMs, when SAP has that
+    ancestor as ONE part (no contents in the export). None otherwise."""
+    if r.m is None or r.s is not None:
+        return None
+    by_m = {int(x.m["line_id"]): x for x in rows if x.m is not None}
+    pid, seen = _parent(r.m), set()
+    while pid is not None and pid not in seen:
+        seen.add(pid)
+        host = by_m.get(pid)
+        if host is None:
+            return None
+        if host.s is not None:
+            return None if bool(host.s["has_children"]) else host
+        pid = _parent(host.m)
+    return None
+
+
+def _block_end(rows: list, row: Row) -> int:
+    """Index just after `row` and the Macola rows nested below it."""
+    i = rows.index(row) + 1
+    if row.m is None:
+        return i
+    lvl = _level(row.m)
+    while i < len(rows) and rows[i].m is not None and _level(rows[i].m) > lvl:
+        i += 1
+    return i
+
+
+def _sap_descendants(rows: list, s_line) -> list:
+    ids, out = {int(s_line["line_id"])}, []
+    for r in rows:
+        if r.s is not None and r.m is None and _parent(r.s) in ids:
+            ids.add(int(r.s["line_id"]))
+            out.append(r)
+    return out
+
+
+def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> list:
+    """Pair a Macola-only and a SAP-only line (labels, groups ...) whose descriptions are the same, e.g.
+    Macola 996-0001-01 and SAP 500070639 'LBL,TORQUE,TERM,...', or the Macola group 099-0021-02 and SAP
+    300004887 'GRP,PCKG,BAGS,POLY,3" X 5"'. Suggest only (orange 'Proposed match, confirm'). A pair of
+    groups keeps the SAP group's parts directly under the paired row."""
+    open_ = (DIFFERENT, CHECK, GROUP)
+    ms = [r for r in rows if r.m is not None and r.s is None and r.result in open_ and _desc(r.m).strip()
+          and _sap_part_host(rows, r) is None]
+    ss = [r for r in rows if r.s is not None and r.m is None and r.result in open_ and _desc(r.s).strip()]
+    cand = []
+    for i, m in enumerate(ms):
+        for j, s_ in enumerate(ss):
+            if m.key("Macola") == s_.key("SAP"):
+                continue
+            score = similarity(m.m["description"], s_.s["description"])
+            if score < DESC_MATCH_MIN:
+                continue
+            eq = abs(_qty(m.m) - _qty(s_.s)) <= 1e-9
+            cand.append((round(score, 3), eq, _same_place(rows, m.m, s_.s), -i, -j, i, j))
+    cand.sort(reverse=True)
+    used_m, used_s = set(), set()
+    for score, eq, _, _, _, i, j in cand:
+        if i in used_m or j in used_s:
+            continue
+        used_m.add(i)
+        used_s.add(j)
+        m, s_ = ms[i], ss[j]
+        kids = _sap_descendants(rows, s_.s)
+        _merge(rows, m, s_)
+        for k in kids:  # the SAP group's own parts go under the paired row
+            rows.remove(k)
+        end = _block_end(rows, m)
+        rows[end:end] = kids
+        links.append((m.key("Macola"), m.key("SAP")))
+        alike = "identical descriptions" if score >= 0.999 else f"descriptions {score:.0%} alike"
+        what = "Groups" if m.is_group() or bool(m.s["has_children"]) else "Parts"
+        m.status, m.result = "", CHECK
+        m.reason = (f"Proposed match, confirm: {alike} (Macola {_given(m.m)}, SAP {_given(m.s)}). "
+                    f"{what} paired by description; the numbers differ.")
+        if not eq:
+            m.reason += f" Quantities differ (Macola {_qty(m.m):g}, SAP {_qty(m.s):g})."
+        if _is_packaging(m.m, vocab, pkg_keys) or _is_packaging(m.s, vocab, pkg_keys):
+            m.reason += " " + PACKAGING_NOTE
+    return rows
+
+
+def _rule_inside_sap_part(rows: list) -> list:
+    """Macola lines (at any depth) inside a part that SAP lists as ONE part: SAP cannot show them, so they
+    are Check, say so, and are left out of the per-part totals (no 'SAP 0')."""
+    for r in rows:
+        host = _sap_part_host(rows, r)
+        if host is None:
+            continue
+        r.in_sap_part = True
+        if r.result in (EXPLAINED, NOT_USED, GROUP):
+            continue
+        if r.result == DIFFERENT:
+            r.result = CHECK
+        if "Inside SAP" not in r.reason:
+            r.reason = (f"Inside SAP {_given(host.s)} (Macola {_given(host.m)}); the SAP export lists it as one "
+                        f"part, not its contents. " + r.reason.replace("In Macola only.", "").strip()).strip()
+    return rows
+
+
+# ---------------------------------------------------------------- rule 8: Macola placeholders / obsolete lines
+
+def _rule_placeholder(rows: list) -> list:
+    """A Macola-only line that is a placeholder ('EMPTY PHANTOM', 'NO SELECTION') or marked obsolete at the
+    start of its description (OBSOLETE / OBS, no replacement named) is explained: not needed in SAP."""
+    for r in rows:
+        if r.m is None or r.s is not None or r.result not in (DIFFERENT, CHECK) or r.in_sap_part:
+            continue
+        d = _desc(r.m).strip()
+        if not (PLACEHOLDER_WORDS.search(d) or (OBSOLETE_START.match(d)
+                                               and not parttypes.obsolete_note(r.m["description"]).replaced_by)):
+            continue
+        if any(x.m is not None and _parent(x.m) == int(r.m["line_id"]) and x.result != NOT_USED for x in rows):
+            continue  # a group with parts: its parts are judged on their own rows
+        r.status, r.result, r.reason = "", EXPLAINED, PLACEHOLDER_REASON
+    return rows
+
+
+# ---------------------------------------------------------------- rule 9: quantity differences in words
+
+def _ratio_words(m: float, s: float) -> str:
+    if m <= 0 or s <= 0:
+        return ""
+    big, who = (m / s, "Macola") if m > s else (s / m, "SAP")
+    return f" ({who} is {round(big, 2):g}x)"
+
+
+def _rule_qty_words(rows: list) -> list:
+    """Every quantity difference on a row says 'Macola 2, SAP 1 (Macola is 2x)'. When all parts of a group
+    differ by the same factor, the group header says so: likely a selection / configuration difference."""
+    for r in rows:
+        if r.m is None or r.s is None or r.result != DIFFERENT or r.is_group():
+            continue
+        m, s = _qty(r.m), _qty(r.s)
+        if abs(m - s) <= 1e-9:
+            continue
+        words = f"Macola {m:g}, SAP {s:g}{_ratio_words(m, s)}."
+        if words not in r.reason:
+            r.reason = words + " " + r.reason.replace("Quantities differ.", "").strip()
+    for h in rows:
+        if h.m is None or h.s is None or not h.is_group():
+            continue
+        kids = [x for x in rows if x.m is not None and _parent(x.m) == int(h.m["line_id"]) and x.result != NOT_USED]
+        if len(kids) < 2 or any(x.s is None or _qty(x.s) <= 0 for x in kids):
+            continue
+        ratios = {round(_qty(x.m) / _qty(x.s), 6) for x in kids}
+        if len(ratios) != 1 or abs(next(iter(ratios)) - 1) <= 1e-9:
+            continue
+        k = next(iter(ratios))
+        factor = f"Macola {round(k, 2):g}x SAP" if k > 1 else f"SAP {round(1 / k, 2):g}x Macola"
+        h.notes.append(f"All lines in this group differ by the same factor ({factor}): likely a selection/"
+                       "configuration difference, e.g. a second phantom that should be selected on the variant.")
+    return rows
+
+
+# ---------------------------------------------------------------- rule 10: Reman option groups
+
+def _rule_reman(rows: list) -> list:
+    """SAP-only 'Reman ...' option groups (jacob 2026-12-14: added without dependencies; known, awaiting
+    dependency changes on the master BOM). One orange header row, the lines kept below it, at the end."""
+    heads = [r for r in rows if r.s is not None and r.m is None and r.result != NOT_USED
+             and REMAN_WORDS.match(_desc(r.s).strip())]
+    if not heads:
+        return rows
+    block = []
+    for h in heads:
+        if h in block:
+            continue
+        block.append(h)
+        block.extend(k for k in _sap_descendants(rows, h.s) if k not in block)
+    for r in block:
+        rows.remove(r)
+        r.status, r.result, r.reason = "", CHECK, REMAN_LINE
+    n = len(heads)
+    header = Row(result=CHECK, title=f"Reman option groups ({n})",
+                 reason=f"Reman option groups ({n}), awaiting dependency changes on the master BOM; not in Macola. "
+                        "The lines are below (grouped; use the + / - at the left to show or hide them).")
+    rows.extend([header, *block])
+    return rows
+
+
 # ---------------------------------------------------------------- build
 
 def build(run, macola, sap) -> pd.DataFrame:
@@ -735,13 +948,20 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_headers(rows)
     rows = _rule_paint(rows)
     rows = _rule_packaging(rows, run.vocab, pkg_keys, links)
+    rows = _rule_same_description(rows, run.vocab, pkg_keys, links)
     rows = _rule_machining_raw(rows)
+    rows = _rule_inside_sap_part(rows)
+    rows = _rule_placeholder(rows)
     # a part SAP still has on its superseded number is NOT the same part for the totals
     apart = {frozenset((r.key("Macola"), r.key("SAP"))) for r in rows if r.superseded}
     rows = _rule_totals(rows, [(o, n) for o, n in links if frozenset((o, n)) not in apart])
+    rows = _rule_qty_words(rows)
+    rows = _rule_reman(rows)
     for _, r in m_lines[m_lines["line_id"].astype(int).isin(inactive)].iterrows():
         rows.append(Row(m=r, result=NOT_USED, reason="Inactive in Macola on the as-of date; not compared."))
 
+    m_by = {int(x["line_id"]): x for _, x in m_lines.iterrows()}
+    s_by = {int(x["line_id"]): x for _, x in s_lines.iterrows()}
     out = []
     for r in rows:
         if r.result in (SAME, GROUP) and not r.notes and r.reason.startswith("Contents compared"):
@@ -751,15 +971,31 @@ def build(run, macola, sap) -> pd.DataFrame:
         if r.m is not None:
             rec.update({"Lvl": int(r.m["level"]), "Macola number": _given(r.m), "Macola description": r.m["description"],
                         "Macola qty": float(r.m["qty_extended"]), "Macola unit": r.m["unit"],
-                        "Macola line": int(r.m["line_id"])})
+                        "Macola line": int(r.m["line_id"]), "Macola parent": _parent_text(r.m, m_by)})
         if r.s is not None:
             rec.update({"Lvl ": int(r.s["level"]), "SAP number": _given(r.s), "SAP description": r.s["description"],
-                        "SAP qty": float(r.s["qty_extended"]), "SAP unit": r.s["unit"], "SAP line": int(r.s["line_id"])})
+                        "SAP qty": float(r.s["qty_extended"]), "SAP unit": r.s["unit"], "SAP line": int(r.s["line_id"]),
+                        "SAP parent": _parent_text(r.s, s_by)})
+        if r.title:
+            rec["SAP description"] = r.title
         rec["Result"], rec["Reason"] = r.result or CHECK, reason
         out.append(rec)
     table = pd.DataFrame(out, columns=COLUMNS)
     check(table, m_lines, s_lines)
     return table
+
+
+def _parent_text(line, by_id: dict) -> str:
+    """The line's parent as 'number description' (cut short), or '(top level)'."""
+    pid = _parent(line)
+    p = by_id.get(pid) if pid is not None else None
+    if p is None:
+        return TOP_LEVEL
+    text = f"{_given(p)} {str(p['description'] or '').strip()}".strip()
+    return text if len(text) <= PARENT_CHARS else text[:PARENT_CHARS - 1].rstrip() + "…"
+
+
+PARENT_CHARS = 40
 
 
 def check(table: pd.DataFrame, m_lines: pd.DataFrame, s_lines: pd.DataFrame) -> None:
@@ -787,7 +1023,8 @@ FONT = "Tahoma"
 THIN = Side(style="thin", color="BFBFBF")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WIDTHS = {"Lvl": 4, "Macola number": 15, "Macola description": 36, "Macola qty": 8, "Macola unit": 6,
-          "Lvl ": 4, "SAP number": 13, "SAP description": 36, "SAP qty": 8, "SAP unit": 6,
+          "Macola parent": 24, "Lvl ": 4, "SAP number": 13, "SAP description": 36, "SAP qty": 8, "SAP unit": 6,
+          "SAP parent": 24,
           "Result": 11, "Reason": 70, "Macola line": 7, "SAP line": 7}
 
 
@@ -816,6 +1053,11 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
     ws.cell(row=r, column=2, value=machining_raw_count(table))
     ws.cell(row=r, column=3, value="Part of Explained: Macola machining labour / raw casting lines of a purchased "
                                    "finished part that SAP lists as one part (acceptable).")
+    r += 1
+    ws.cell(row=r, column=1, value="Check: Reman option lines")
+    ws.cell(row=r, column=2, value=int((table["Reason"] == REMAN_LINE).sum()))
+    ws.cell(row=r, column=3, value="Part of Check: SAP-only Reman option groups, awaiting dependency changes on the "
+                                   "master BOM (grouped at the end of 'Side by side').")
     r += 2
     ws.cell(row=r, column=1, value="Read the 'Side by side' sheet: filter column Result on Different and Check.")
     r += 2
@@ -863,6 +1105,9 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
         row[NM - 1].border = Border(left=THIN, right=divider, top=THIN, bottom=THIN)
         row[2 * NM - 1].border = Border(left=THIN, right=divider, top=THIN, bottom=THIN)
         row[COLUMNS.index("Reason")].alignment = Alignment(vertical="top", wrap_text=True)
+        if values[COLUMNS.index("Reason")] == REMAN_LINE:  # the Reman lines fold under their header row
+            ws.row_dimensions[ws.max_row].outline_level = 1
+    ws.sheet_properties.outlinePr.summaryBelow = False  # the + / - sits on the Reman header row
     ws.freeze_panes = f"A{head + 1}"
     ws.auto_filter.ref = f"A{head}:{get_column_letter(len(COLUMNS))}{max(ws.max_row, head)}"
     ws.print_title_rows = f"{band}:{head}"
