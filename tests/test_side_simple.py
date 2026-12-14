@@ -80,3 +80,59 @@ def test_check_catches_a_dropped_line(table):
     s = load_sap_rawdata(f.sap_frame(), source_name=f.SAP_FILE_NAME)
     with pytest.raises(simple.SimpleCheckError):
         simple.check(table.iloc[1:], m.lines, s.lines)
+
+
+# ---------------------------------------------------------------- 0.9.12 fixes (jacob's 4PE-12 run, 2026-12-14)
+
+def test_packaging_with_supplier_noise_pairs_per_part_in_both_places(table):
+    rows = table[table["Macola number"] == "995-0001-13"]
+    assert list(rows["SAP number"]) == ["59000991", "59000991"]
+    assert list(rows["Macola qty"]) == list(rows["SAP qty"]) == [2.0, 1.0]
+    assert all(r == simple.CHECK for r in rows["Result"])
+    assert all("Proposed match, confirm" in x and "total Macola 3, SAP 3 (same)" in x for x in rows["Reason"])
+    zip_ = _row(table, "995-0001-09", "59000993")
+    assert zip_["Result"] == simple.CHECK and "Proposed match" in zip_["Reason"]
+    # a 3x5 bag is never proposed for a 4x6 bag
+    assert (table.loc[table["Macola number"] == "995-0001-02", "SAP number"] == "").all()
+
+
+def test_similarity_ignores_supplier_noise_but_not_sizes():
+    a = "BAG,POLY,HEATSEAL,4x6,2MIL, S-947 / ** 1 box = 1000 ** VMI"
+    assert simple.similarity(a, "BAG,POLY,HEATSEAL,4x6,2MIL,") >= 0.95
+    assert simple.similarity("BAG,POLY,ZIPLOCK,5x7,4MIL #S-3120 **1 box = 1,000**VMI",
+                             "BAG,POLY,ZIPLOCK,5x7,4MIL") >= 0.95
+    assert simple.similarity("BAG,POLY,HEATSEAL,3x5,2MIL,VM S-943,1000/PK", "BAG,POLY,HEATSEAL,4x6,2MIL,") == 0
+
+
+def test_kit_gasket_missing_in_sap_kit_is_not_paired_with_another_gasket(table):
+    kit = table[(table["Macola number"] == "792704-11") & (table["Macola qty"] == 4.0)].iloc[0]
+    assert kit["SAP number"] == "" and kit["Result"] == simple.DIFFERENT
+    assert "Missing in SAP 79283104" in kit["Reason"] and "total Macola 7, SAP 3" in kit["Reason"]
+    assert _row(table, "792704-05", "79270405")["Result"] == simple.SAME  # the kit's other gasket
+    for r in table[(table["Macola number"] == "792704-11") & (table["SAP number"] != "")]["Reason"]:
+        assert "Match here; the part total differs" in r
+
+
+def test_replacement_in_several_places_pairs_by_place_not_by_position(table):
+    kit = _row(table, "792705-11", "79270501")
+    assert kit["Macola qty"] == kit["SAP qty"] == 4.0 and kit["Result"] == simple.EXPLAINED
+    assert "SAP still uses the old number 79270501" in kit["Reason"]
+    top = _row(table, "792705-11", "79270511")
+    assert top["Macola qty"] == top["SAP qty"] == 1.0 and top["Result"] == simple.SAME
+    assert "total Macola 5, SAP 5 (same)" in top["Reason"]
+
+
+def test_motor_phantom_header_sits_above_the_motor_row(table):
+    i = table.index[table["SAP number"] == "39800397"][0]
+    assert table.loc[i, "Result"] == simple.GROUP
+    j = table.index[table["Macola number"] == "796265-61"][0]
+    assert table.loc[j, "SAP number"] == "79626561"
+    between = table.loc[i + 1:j - 1]
+    assert list(between["SAP number"]) == ["59070639"] and (between["Macola number"] == "").all()
+
+
+def test_empty_paint_phantoms_hollowed_and_paint_units_explained(table):
+    for n in ("39809349", "39809350"):
+        assert _row(table, sap=n)["Result"] == simple.NOT_USED
+    drum = _row(table, "791254-55", "59000696")
+    assert "different units or basis" in drum["Reason"] and "KG is never converted" in drum["Reason"]
