@@ -50,7 +50,7 @@ class BomCompareForm(ttk.Frame):
         self.order_qty = tk.StringVar(value="")
         self.configurable = tk.StringVar(value="")
         self.configured = tk.StringVar(value="")
-        self.output = tk.StringVar(value="corrections")  # Corrections only (default) / Corrections + details
+        self.output = tk.StringVar(value="side")  # Side by side (default, jacob 2026-12-14) / advanced full report
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
 
@@ -183,13 +183,13 @@ class BomCompareForm(ttk.Frame):
         # on the Compare row, so the form still fits a 768-pixel-high screen
         choice = ttk.Frame(self)
         choice.grid(row=row, column=1, columnspan=2, sticky="e", padx=6, pady=(8, 2))
-        ttk.Radiobutton(choice, text="Corrections only", value="corrections", variable=self.output).grid(
+        ttk.Radiobutton(choice, text="Side by side", value="side", variable=self.output).grid(
             row=0, column=0, sticky="w")
-        ttk.Radiobutton(choice, text="Corrections + details", value="both", variable=self.output).grid(
+        ttk.Radiobutton(choice, text="Advanced: full report", value="both", variable=self.output).grid(
             row=0, column=1, sticky="w", padx=(8, 0))
         row += 1
 
-        row = self._step(row, "STEP 3: Result  (the Corrections workbook; details on request)")
+        row = self._step(row, "STEP 3: Result  (the Side by side workbook; full report on request)")
         self.details = tk.Text(self, height=3, wrap="word", state="disabled", bd=1, relief="solid",
                                highlightthickness=0)
         self.details.grid(row=row, column=0, columnspan=3, sticky="nsew", **PAD)

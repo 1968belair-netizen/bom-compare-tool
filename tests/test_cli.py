@@ -25,11 +25,23 @@ def test_cli_end_to_end(tmp_path, capsys):
                      "--out", str(tmp_path / f"r{flag}.xlsx"), "--output", "both"]) == 0
 
 
-def test_cli_default_writes_corrections_only(tmp_path, capsys):
+def test_cli_default_writes_side_by_side_only(tmp_path, capsys):
+    sap_path, mac_path = _files(tmp_path)
+    folder = tmp_path / "s"
+    assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
+                 "--out", str(folder)]) == 0
+    printed = capsys.readouterr().out
+    written = sorted(x.name for x in folder.iterdir())
+    assert len(written) == 1 and "_vs_SAP_" in written[0] and "Line check SAP: OK" in printed
+    from openpyxl import load_workbook
+    assert load_workbook(folder / written[0]).sheetnames == ["Summary", "Side by side"]
+
+
+def test_cli_corrections_only_is_still_available(tmp_path, capsys):
     sap_path, mac_path = _files(tmp_path)
     folder = tmp_path / "o"
     assert main(["--sap", str(sap_path), "--macola", str(mac_path), "--model", syn.MACOLA_MODEL,
-                 "--out", str(folder)]) == 0
+                 "--out", str(folder), "--output", "corrections"]) == 0
     printed = capsys.readouterr().out
     written = sorted(x.name for x in folder.iterdir())
     assert len(written) == 1 and "_CORRECTIONS_" in written[0]

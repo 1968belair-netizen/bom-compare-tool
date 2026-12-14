@@ -25,7 +25,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import configuration, corrections, cs12_compare, cs12_loader, order_issues, raw_sheets
+from . import configuration, corrections, cs12_compare, cs12_loader, order_issues, raw_sheets, simple
 from .cs12_loader import is_cs12_file, load_cs12_file
 from .macola_loader import load_macola_frame
 from . import parttypes
@@ -75,6 +75,7 @@ class RunResult:
     corrections_path: Path | None = None
     details_path: Path | None = None
     corrections: corrections.Corrections | None = None
+    side_path: Path | None = None  # the simple Side by side workbook (output "side")
 
 
 def run(opts: RunOptions) -> Path:
@@ -85,8 +86,8 @@ def run(opts: RunOptions) -> Path:
 def run_full(opts: RunOptions) -> RunResult:
     say = opts.progress or (lambda _msg: None)
     as_of = parse_date(opts.as_of) if opts.as_of else None
-    if opts.output not in (corrections.OUTPUT_CORRECTIONS, corrections.OUTPUT_BOTH):
-        raise PipelineError(f"Output '{opts.output}' not understood: use 'corrections' or 'both'.")
+    if opts.output not in (corrections.OUTPUT_SIDE, corrections.OUTPUT_CORRECTIONS, corrections.OUTPUT_BOTH):
+        raise PipelineError(f"Output '{opts.output}' not understood: use 'side', 'corrections' or 'both'.")
 
     sap_file = _existing(opts.sap_file, "SAP export")
     if bool(opts.macola_file) == bool(opts.live_model):
@@ -172,6 +173,9 @@ def run_full(opts: RunOptions) -> RunResult:
         model_equivalences=equivalences, vocab=vocab, raw_sheets=raw_tabs, notices=status.notices,
     )
 
+    if opts.output == corrections.OUTPUT_SIDE:
+        return _side_output(opts, result, macola, sap, model, say)
+
     say("Finding the corrections ...")
     previous_corr, previous_name = None, ""
     for prev in (opts.previous_report, opts.previous_corrections):
@@ -240,6 +244,41 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Done.")
     return RunResult(path=path if both else corr_path, run=result, corrections_path=corr_path,
                      details_path=path if both else None, corrections=corr)
+
+
+def _side_output(opts, result, macola, sap, model: str, say) -> RunResult:
+    """jacob 2026-12-14: the simple Side by side workbook only. The details are still written to a temporary
+    folder for the line check (plan 9.4.4), then deleted; the simple table has its own every-line check."""
+    import tempfile
+
+    out = output_path(opts.out, model, sap.header)
+    with tempfile.TemporaryDirectory(prefix="bomcompare_") as tmp:
+        say("Writing the details for the line check ...")
+        details = write_workbook(result, Path(tmp) / out.name)
+        say("Checking that every line is in the report ...")
+        check = check_workbook_lines(details, macola, sap)
+        if not check.ok:
+            failed = "; ".join(f"{c}: {d}" for c, r, d in check.checks if r == "FAIL")
+            raise PipelineError(f"Line check failed, the report is not complete (plan 9.4.4): {failed}.")
+    say("Building the Side by side ...")
+    try:
+        table = simple.build(result, macola, sap)
+    except simple.SimpleCheckError as e:
+        raise PipelineError(f"Side by side check failed, a line is missing or listed twice: {e}") from e
+    keep = ("Macola", "SAP", "As-of", "Previous report", "Tool version")
+    info = [(k, v) for k, v in result.run_info if str(k).startswith(keep) and k != "Tool version"]
+    s = result.summary or {}
+    say(f"Writing {out.name} ...")
+    try:
+        simple.write_workbook(table, out, model=s.get("model", model), sap_material=s.get("sap_material", ""),
+                              info=info, validated=result.validated)
+    except PermissionError as e:
+        raise PipelineError(f"Can't write {out}. Is it open in Excel? Close it and try again.") from e
+    n = simple.counts(table)
+    say(f"{n[simple.DIFFERENT]} Different, {n[simple.CHECK]} Check, {n[simple.EXPLAINED]} Explained, "
+        f"{n[simple.SAME]} Match.")
+    say("Done.")
+    return RunResult(path=out, run=result, side_path=out)
 
 
 def _family_view(corr, folder: Path, model: str, family_name: str, say) -> None:
