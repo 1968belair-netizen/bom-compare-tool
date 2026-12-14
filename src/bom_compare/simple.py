@@ -6,7 +6,10 @@ plain-words reason per row. The full report (Corrections + details) stays availa
 
 Rules that turn red / orange rows into explained rows (light green, 92D050, jacob's own colour):
 1. Obsolete parts: replacement numbers read from Macola descriptions ('OBS-REPLACED BY x', 'REPLACES x')
-   pair the old and the new number on one row.
+   pair the old and the new number on one row. Direction matters (jacob 2026-12-14, 37270401/37270411):
+   Macola on the old number and SAP on the new one is explained (green); SAP on the old number while
+   Macola uses the replacement is Check (orange: confirm same part, if yes change on master BOM), and the
+   two numbers are NOT counted as one part in the totals.
 2. Motors: SAP keeps the motor under a motor phantom; the Macola motor is placed under it and the
    phantom is a header, not 'Missing in Macola'.
 3. Paint: the Macola '50 GA DRUM' paint part goes under SAP's 'Top Coat' phantom; the other SAP paint
@@ -88,6 +91,7 @@ class Row:
     reason: str = ""
     status: str = ""  # the detailed status it came from
     notes: list = field(default_factory=list)
+    superseded: bool = False  # SAP uses the old number, Macola the replacement: Check, totals kept apart
 
     @property
     def one_sided(self) -> bool:
@@ -191,6 +195,30 @@ def _replacements(macola_all: pd.DataFrame) -> list:
     return pairs
 
 
+def _set_replacement_result(rows: list, r: Row, text: str, old_keys: list, new_keys: list,
+                            old_given: str) -> None:
+    """Result of a row pairing a part with its replacement. SAP on the old (superseded) number while
+    Macola uses the replacement is orange Check (jacob: the two SAP numbers may still be the same part),
+    never green, and the totals keep the two numbers apart; the other direction is explained."""
+    mk, sk = r.key("Macola"), r.key("SAP")
+    if sk in old_keys and mk in new_keys and mk not in old_keys:
+        sap_new = next((_given(x.s) for x in rows if x.s is not None and x.key("SAP") in new_keys), "")
+        target = sap_new or f"the SAP number of {_given(r.m)}"
+        r.superseded = True
+        r.result = CHECK
+        r.reason = (f"SAP uses {_given(r.s)}; Macola uses {_given(r.m)}, which its description says "
+                    f"replaces {old_given}. Confirm they are the same part; if yes, change {_given(r.s)} "
+                    f"to {target} on the master BOM.")
+        if abs(_qty(r.m) - _qty(r.s)) > 1e-9:
+            r.reason += " Quantities differ too."
+    elif abs(_qty(r.m) - _qty(r.s)) > 1e-9:
+        r.superseded = False
+        r.result, r.reason = DIFFERENT, text + " Quantities differ."
+    else:
+        r.superseded = False
+        r.result, r.reason = EXPLAINED, text
+
+
 def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
     for old, new, source in _replacements(macola_all):
         old_keys = parttypes.replacement_keys(old)
@@ -212,10 +240,7 @@ def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
                 m_row.notes.append(text + " The other number is not on the SAP BOM.")
             continue
         _merge(rows, m_row, s_row)
-        if abs(_qty(m_row.m) - _qty(m_row.s)) > 1e-9:
-            m_row.result, m_row.reason = DIFFERENT, text + " Quantities differ."
-        else:
-            m_row.result, m_row.reason = EXPLAINED, text
+        _set_replacement_result(rows, m_row, text, old_keys, new_keys, old)
     return rows
 
 
@@ -564,7 +589,7 @@ def _rule_repair(rows: list, reps: list) -> list:
         for r in changed:
             if old_pair.get(id(r)) is not None and old_pair[id(r)][0] is r.m and old_pair[id(r)][1] is r.s:
                 continue
-            r.status, r.notes = "", []
+            r.status, r.notes, r.superseded = "", [], False
             if r.m is None:
                 r.result, r.reason = DIFFERENT, "In SAP only."
             elif r.s is None:
@@ -579,12 +604,8 @@ def _rule_repair(rows: list, reps: list) -> list:
                 o, n, old, new_, src = rep_by[frozenset((r.key("Macola"), r.key("SAP")))]
                 text = (f"Replacement: Macola {src} description says "
                         + (f"replaced by {new_}" if match_key(src) == o else f"it replaces {old}") + ".")
-                if r.key("SAP") == o:
-                    text += f" SAP still uses the old number {_given(r.s)}."
-                if abs(_qty(r.m) - _qty(r.s)) > 1e-9:
-                    r.result, r.reason = DIFFERENT, text + " Quantities differ."
-                else:
-                    r.result, r.reason = EXPLAINED, text
+                _set_replacement_result(rows, r, text, parttypes.replacement_keys(old),
+                                        parttypes.replacement_keys(new_), old)
     return rows
 
 
@@ -628,7 +649,9 @@ def _rule_totals(rows: list, links: list) -> list:
         for i in idx:
             r = rows[i]
             both = r.m is not None and r.s is not None
-            if same and r.result in (DIFFERENT, CHECK) and r.status in (QTY_DIFFERS, "Extra line – review"):
+            if r.superseded:
+                pass  # a correction; only the totals note is added
+            elif same and r.result in (DIFFERENT, CHECK) and r.status in (QTY_DIFFERS, "Extra line – review"):
                 r.result, r.reason = EXPLAINED, "Split differently, same total."
             elif not same and r.status == "Extra line – review" and not both:
                 r.result = DIFFERENT
@@ -639,8 +662,9 @@ def _rule_totals(rows: list, links: list) -> list:
                                 f"{_given(r.m)} here, SAP none.")
             elif r.status == QTY_DIFFERS and both and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
                 r.result, r.reason = SAME, "This row agrees."
-            if not same and r.result == SAME:
-                r.reason = "Match here; the part total differs (see the Different row)."
+            if not same and r.result == SAME and not r.superseded:
+                flagged = "Check" if any(rows[j].superseded for j in idx) else "Different"
+                r.reason = f"Match here; the part total differs (see the {flagged} row)."
             r.notes.insert(0, note)
     return rows
 
@@ -662,7 +686,9 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_headers(rows)
     rows = _rule_paint(rows)
     rows = _rule_packaging(rows, run.vocab, pkg_keys, links)
-    rows = _rule_totals(rows, links)
+    # a part SAP still has on its superseded number is NOT the same part for the totals
+    apart = {frozenset((r.key("Macola"), r.key("SAP"))) for r in rows if r.superseded}
+    rows = _rule_totals(rows, [(o, n) for o, n in links if frozenset((o, n)) not in apart])
     for _, r in m_lines[m_lines["line_id"].astype(int).isin(inactive)].iterrows():
         rows.append(Row(m=r, result=NOT_USED, reason="Inactive in Macola on the as-of date; not compared."))
 
