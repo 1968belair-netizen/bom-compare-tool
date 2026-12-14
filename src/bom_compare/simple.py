@@ -245,18 +245,21 @@ def _place_under(rows: list, header: Row, row: Row, side: str) -> None:
 
 
 def _rule_motor(rows: list) -> list:
+    used: set = set()
     for ph in [r for r in rows if r.s is not None and r.m is None and _MOTOR.search(_desc(r.s))
                and (bool(r.s["is_phantom"]) or bool(r.s["has_children"]))]:
         num = _given(ph.s)
         kids = _children(rows, ph, "SAP")
-        mtr = next((r for r in rows if r.m is not None and r.s is None and not r.is_group()
-                    and _MOTOR.search(_desc(r.m))), None)
         ph.result = GROUP
-        ph.reason = f"SAP motor phantom; Macola has the motor as one line."
-        if mtr is None:
-            if any(k.m is not None for k in kids):
-                ph.reason = "SAP motor phantom; the motor below is on both BOMs."
+        if any(k.m is not None for k in kids):
+            ph.reason = "SAP motor phantom; the motor below is on both BOMs."
             continue
+        mtr = next((r for r in rows if r.m is not None and r.s is None and not r.is_group()
+                    and id(r) not in used and _MOTOR.search(_desc(r.m))), None)
+        ph.reason = "SAP motor phantom; Macola has the motor as one line."
+        if mtr is None:
+            continue
+        used.add(id(mtr))
         free = next((k for k in kids if k.m is None and not k.is_group()), None)
         if free is not None:
             _merge(rows, free, mtr)
@@ -271,13 +274,32 @@ def _rule_motor(rows: list) -> list:
     return rows
 
 
+def _rule_headers(rows: list) -> list:
+    """A SAP-only phantom header goes directly above its parts that are on both BOMs (e.g. the motor
+    phantom above the motor row), with its SAP-only parts right after it."""
+    for h in [r for r in rows if r.s is not None and r.m is None and r.is_group()]:
+        kids = _children(rows, h, "SAP")
+        paired = [k for k in kids if k.m is not None]
+        if not paired:
+            continue
+        first = min(paired, key=rows.index)
+        alone = [k for k in kids if k.m is None and not k.is_group()]
+        for r in [h, *alone]:
+            rows.remove(r)
+        pos = rows.index(first)
+        rows[pos:pos] = [h, *alone]
+    return rows
+
+
 # ---------------------------------------------------------------- rule 3: paint
 
 def _rule_paint(rows: list) -> list:
     drums = [r for r in rows if r.m is not None and r.s is None and not r.is_group()
              and _PAINT_DRUM.search(_desc(r.m)) and ("50 GA" in _desc(r.m) or _PAINT.search(_desc(r.m)))]
-    phantoms = [r for r in rows if r.s is not None and r.m is None and r.is_group() and _PAINT.search(_desc(r.s))]
-    top = next((p for p in phantoms if _TOP_COAT.search(_desc(p.s)) and "HARDENER" not in _desc(p.s)), None)
+    phantoms = [r for r in rows if r.s is not None and r.m is None and (r.is_group() or bool(r.s["is_phantom"]))
+                and _PAINT.search(_desc(r.s))]
+    tops = [p for p in phantoms if _TOP_COAT.search(_desc(p.s)) and "HARDENER" not in _desc(p.s)]
+    top = next((p for p in tops if p.is_group()), tops[0] if tops else None)
     if top is None or not drums:
         return rows
     for drum in drums:
@@ -292,7 +314,9 @@ def _rule_paint(rows: list) -> list:
             units += f", SAP {free.s['qty_extended']:g} {free.s['unit']}"
             free.result = EXPLAINED
             free.reason = (f"Paint: Macola 50 GA drum part on SAP Top Coat phantom {num}. "
-                           f"Quantities in different units ({units}), not compared.")
+                           f"Quantity not compared: different units or basis ({units}); SAP paint may be "
+                           "counted by drum or by weight (KG is never converted). Check the paint quantity "
+                           "by hand if it matters.")
         else:
             _place_under(rows, top, drum, "SAP")
             drum.result = EXPLAINED
@@ -306,7 +330,8 @@ def _rule_paint(rows: list) -> list:
     for p in phantoms:
         if p is top:
             continue
-        p.result, p.reason = NOT_USED, "SAP paint phantom not used in Macola (Macola paint is one drum part)."
+        p.result, p.reason = NOT_USED, ("SAP paint phantom not used in Macola (Macola paint is one drum part)"
+                                        + ("." if p.is_group() else "; no components in the SAP export."))
         for k in _children(rows, p, "SAP"):
             if k.m is None:
                 k.result, k.reason = NOT_USED, "Under a SAP paint phantom that Macola does not use."
@@ -321,35 +346,112 @@ def _is_packaging(r, vocab, pkg_keys: set) -> bool:
             or bool(_STICKER.search(d.upper())))
 
 
+# Supplier / ordering noise in Macola packaging descriptions: '#S-3120', 'S-947', 'VM S-943', '** 1 box = 1000 **',
+# '1000/PK', '1000 PER/PK', 'VMI'. Removed before descriptions are compared (never from what is shown).
+_NOISE = [re.compile(x) for x in (
+    r"\*\*.*?\*\*", r"\*+", r"#\s*S-?\s*\d+", r"\bVM\s+S-?\d+", r"\bS-\d{3,}\b", r"\b1\s*BOX\s*=\s*[\d,]+",
+    r"\b[\d,]+\s*(?:PER\s*)?/\s*PK\b", r"\b[\d,]+\s*PER\s*PK\b", r"\bVMI\b", r"\bMOQ\s*\d+\b")]
+_SIZE = re.compile(r"^\d+(?:\.\d+)?X\d+(?:\.\d+)?$|^\d+(?:\.\d+)?MIL$")
+
+
 def _words(text: str) -> str:
-    return " ".join(re.sub(r"[^A-Z0-9]+", " ", str(text).upper()).split())
+    return " ".join(re.sub(r"[^A-Z0-9.]+", " ", str(text).upper()).replace(" .", " ").split()).strip(" .")
+
+
+def _clean_desc(text: str) -> str:
+    t = str(text or "").upper()
+    for rx in _NOISE:
+        t = rx.sub(" ", t)
+    return _words(t)
 
 
 def similarity(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, _words(a), _words(b)).ratio()
+    """How alike two descriptions are (0..1), after removing supplier noise. Sizes (4X6, 2MIL) must agree;
+    SAP cuts descriptions at 40 characters, so a description that starts the other one counts as alike."""
+    x, y = _clean_desc(a), _clean_desc(b)
+    if not x or not y:
+        return 0.0
+    sx, sy = {w for w in x.split() if _SIZE.match(w)}, {w for w in y.split() if _SIZE.match(w)}
+    if sx and sy and not (sx <= sy or sy <= sx):
+        return 0.0
+    score = difflib.SequenceMatcher(None, x, y).ratio()
+    short, long_ = sorted((x, y), key=len)
+    if len(short) >= 12 and long_.startswith(short):
+        score = max(score, 0.95)
+    return score
 
 
-def _rule_packaging(rows: list, vocab, pkg_keys: set) -> list:
-    pk = [r for r in rows if r.one_sided and not r.is_group() and r.result in (DIFFERENT, CHECK)
-          and _is_packaging(r.line, vocab, pkg_keys)]
-    sap_only = [r for r in pk if r.s is not None]
+def _parent_counterpart(rows: list, line, side: str):
+    """Where `line`'s parent sits on the other BOM: 'top', the other side's line id, or None."""
+    pid = _parent(line)
+    if pid is None:
+        return "top"
+    for r in rows:
+        own = r.m if side == "Macola" else r.s
+        if own is not None and int(own["line_id"]) == pid:
+            other = r.s if side == "Macola" else r.m
+            return int(other["line_id"]) if other is not None else None
+    return None
+
+
+def _same_place(rows: list, m_line, s_line) -> bool:
+    cp = _parent_counterpart(rows, m_line, "Macola")
+    sp = "top" if _parent(s_line) is None else _parent(s_line)
+    return cp is not None and cp == sp
+
+
+def _rule_packaging(rows: list, vocab, pkg_keys: set, links: list) -> list:
+    """Suggest SAP packaging renumbers by description, per part (all its places together)."""
+    sap_only = [r for r in rows if r.s is not None and r.m is None and not r.is_group()
+                and r.result in (DIFFERENT, CHECK) and _is_packaging(r.s, vocab, pkg_keys)]
     mac_only = [r for r in rows if r.m is not None and r.s is None and not r.is_group()
                 and r.result in (DIFFERENT, CHECK)]
-    pairs = sorted(((similarity(s.s["description"], m.m["description"]), i, j)
-                    for i, s in enumerate(sap_only) for j, m in enumerate(mac_only)), reverse=True)
+    s_parts, m_parts = {}, {}
+    for r in sap_only:
+        s_parts.setdefault(r.key("SAP"), []).append(r)
+    for r in mac_only:
+        m_parts.setdefault(r.key("Macola"), []).append(r)
+    cands = []
+    for sk, srs in s_parts.items():
+        for mk, mrs in m_parts.items():
+            if sk == mk:
+                continue
+            score = similarity(srs[0].s["description"], mrs[0].m["description"])
+            if score < SIMILARITY_MIN:
+                continue
+            same_total = abs(sum(_qty(r.s) for r in srs) - sum(_qty(r.m) for r in mrs)) <= 1e-9
+            cands.append((round(score, 3), same_total, len(srs) == len(mrs), sk, mk))
+    cands.sort(key=lambda c: (c[0], c[1], c[2]), reverse=True)
     used_s, used_m = set(), set()
-    for score, i, j in pairs:
-        if score < SIMILARITY_MIN:
-            break
-        if i in used_s or j in used_m:
+    for score, _, _, sk, mk in cands:
+        if sk in used_s or mk in used_m:
             continue
-        used_s.add(i)
-        used_m.add(j)
-        m, s = mac_only[j], sap_only[i]
-        _merge(rows, m, s)
-        m.result = CHECK
-        m.reason = (f"Proposed match, confirm: descriptions {score:.0%} alike (Macola {_given(m.m)}, "
-                    f"SAP {_given(m.s)}). " + PACKAGING_NOTE)
+        used_s.add(sk)
+        used_m.add(mk)
+        links.append((mk, sk))
+        srs, mrs = list(s_parts[sk]), list(m_parts[mk])
+        words = (f"Proposed match, confirm: descriptions {score:.0%} alike (Macola {_given(mrs[0].m)}, "
+                 f"SAP {_given(srs[0].s)}). ")
+        # row by row: same place on both BOMs first, then the same quantity, then in order
+        for test in (lambda m, s: _same_place(rows, m.m, s.s) and abs(_qty(m.m) - _qty(s.s)) <= 1e-9,
+                     lambda m, s: _same_place(rows, m.m, s.s),
+                     lambda m, s: abs(_qty(m.m) - _qty(s.s)) <= 1e-9,
+                     lambda m, s: True):
+            for m in list(mrs):
+                s_row = next((x for x in srs if test(m, x)), None)
+                if s_row is None:
+                    continue
+                srs.remove(s_row)
+                mrs.remove(m)
+                _merge(rows, m, s_row)
+                m.status = ""
+                m.result = CHECK
+                m.reason = words + PACKAGING_NOTE
+        for r in [*mrs, *srs]:
+            r.status = ""
+            r.result = CHECK
+            r.reason = (words + f"Not paired on this row (the part is in a different number of places). "
+                        + PACKAGING_NOTE)
     for r in rows:
         if r.result in (DIFFERENT, CHECK) and not r.is_group() and r.line is not None and \
                 _is_packaging(r.line, vocab, pkg_keys) and "Proposed match" not in r.reason:
@@ -358,34 +460,187 @@ def _rule_packaging(rows: list, vocab, pkg_keys: set) -> list:
     return rows
 
 
+# ---------------------------------------------------------------- parts in several places: re-pair
+
+class _Families:
+    """Part numbers that count as one part: the same number, a replacement named in a Macola description,
+    or a proposed packaging match."""
+
+    def __init__(self, links=()):
+        self.up: dict = {}
+        for a, b in links:
+            self.join(a, b)
+
+    def find(self, k: str) -> str:
+        while self.up.get(k, k) != k:
+            k = self.up[k]
+        return k
+
+    def join(self, a: str, b: str) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.up[max(ra, rb)] = min(ra, rb)
+
+    def members(self, root: str) -> list:
+        return sorted({k for k in self.up if self.find(k) == root} | {root})
+
+
+def _replacement_links(macola_all: pd.DataFrame) -> list:
+    out = []
+    for old, new, source in _replacements(macola_all):
+        o, n = parttypes.replacement_keys(old), parttypes.replacement_keys(new)
+        if o and n:
+            out.append((o[0], n[0], old, new, source))
+    return out
+
+
+def _rule_repair(rows: list, reps: list) -> list:
+    """A part (or a part and its replacement) in several places is paired place by place: same parent on
+    both BOMs first, then the same quantity. Different numbers are never paired by position alone; only a
+    replacement named in a Macola description pairs them, and only in the same place or with the same
+    quantity."""
+    fam = _Families((o, n) for o, n, *_ in reps)
+    rep_by = {frozenset((o, n)): (o, n, old, new, src) for o, n, old, new, src in reps}
+    groups: dict = {}
+    for r in rows:
+        if r.is_group() or r.result == NOT_USED:
+            continue
+        mk, sk = r.key("Macola"), r.key("SAP")
+        if mk and sk and fam.find(mk) != fam.find(sk):
+            continue  # paired with a number outside the family (another rule did it): leave it
+        root = fam.find(mk or sk)
+        groups.setdefault(root, []).append(r)
+    for root, frows in groups.items():
+        ms = [r.m for r in frows if r.m is not None]
+        ss = [r.s for r in frows if r.s is not None]
+        if not ms or not ss or (len(ms) < 2 and len(ss) < 2):
+            continue
+        before = {(int(r.m["line_id"]) if r.m is not None else None, int(r.s["line_id"]) if r.s is not None else None)
+                  for r in frows}
+        cand = []
+        for i, m in enumerate(ms):
+            for j, s_ in enumerate(ss):
+                mk, sk = match_key(_given(m)), match_key(_given(s_))
+                same_num = mk == sk
+                place = _same_place(rows, m, s_)
+                eq = abs(_qty(m) - _qty(s_)) <= 1e-9
+                if not same_num and not (frozenset((mk, sk)) in rep_by and (place or eq)):
+                    continue
+                cand.append((4 * place + 2 * eq + same_num, -i, -j, i, j))
+        cand.sort(reverse=True)
+        pair_m, pair_s = {}, {}
+        for _, _, _, i, j in cand:
+            if i in pair_m or j in pair_s:
+                continue
+            pair_m[i], pair_s[j] = j, i
+        after = {(int(ms[i]["line_id"]), int(ss[pair_m[i]]["line_id"]) if i in pair_m else None)
+                 for i in range(len(ms))} | {(None, int(ss[j]["line_id"])) for j in range(len(ss)) if j not in pair_s}
+        if after == before:
+            continue
+        # rebuild the rows of this part
+        m_slot = {int(r.m["line_id"]): r for r in frows if r.m is not None}
+        s_slot = {int(r.s["line_id"]): r for r in frows if r.s is not None and r.m is None}
+        home = {int(r.s["line_id"]): r for r in frows if r.s is not None}
+        old_pair = {id(r): (r.m, r.s) for r in frows}
+        for r in m_slot.values():
+            r.s = None
+        changed = []
+        for i, m in enumerate(ms):
+            r = m_slot[int(m["line_id"])]
+            r.s = ss[pair_m[i]] if i in pair_m else None
+            changed.append(r)
+        for j, s_ in enumerate(ss):
+            sid = int(s_["line_id"])
+            if j in pair_s:
+                if sid in s_slot:
+                    rows.remove(s_slot[sid])
+                continue
+            if sid in s_slot:
+                changed.append(s_slot[sid])
+                continue
+            new = Row(s=s_)
+            rows.insert(rows.index(home[sid]) + 1, new)
+            changed.append(new)
+        for r in changed:
+            if old_pair.get(id(r)) is not None and old_pair[id(r)][0] is r.m and old_pair[id(r)][1] is r.s:
+                continue
+            r.status, r.notes = "", []
+            if r.m is None:
+                r.result, r.reason = DIFFERENT, "In SAP only."
+            elif r.s is None:
+                r.result, r.reason = DIFFERENT, "In Macola only."
+                if _host(rows, r) is not None:
+                    r.reason = (f"Missing in SAP {_given(_host(rows, r).s)}: Macola has {_qty(r.m):g} of "
+                                f"{_given(r.m)} here, SAP none.")
+            elif r.key("Macola") == r.key("SAP"):
+                eq = abs(_qty(r.m) - _qty(r.s)) <= 1e-9
+                r.result, r.reason = (SAME, "") if eq else (DIFFERENT, "Quantities differ.")
+            else:
+                o, n, old, new_, src = rep_by[frozenset((r.key("Macola"), r.key("SAP")))]
+                text = (f"Replacement: Macola {src} description says "
+                        + (f"replaced by {new_}" if match_key(src) == o else f"it replaces {old}") + ".")
+                if r.key("SAP") == o:
+                    text += f" SAP still uses the old number {_given(r.s)}."
+                if abs(_qty(r.m) - _qty(r.s)) > 1e-9:
+                    r.result, r.reason = DIFFERENT, text + " Quantities differ."
+                else:
+                    r.result, r.reason = EXPLAINED, text
+    return rows
+
+
 # ---------------------------------------------------------------- rule 5: parts in several places
 
-def _rule_totals(rows: list) -> list:
+def _host(rows: list, r: Row):
+    """The row of a Macola-only line's parent when that parent is a SAP group too (kit with components)."""
+    if r.m is None or r.s is not None or _parent(r.m) is None:
+        return None
+    pid = _parent(r.m)
+    host = next((x for x in rows if x.m is not None and int(x.m["line_id"]) == pid), None)
+    if host is None or host.s is None or not bool(host.s["has_children"]):
+        return None
+    return host
+
+
+def _rule_totals(rows: list, links: list) -> list:
+    fam = _Families(links)
     places: dict = {}
     for i, r in enumerate(rows):
         if r.is_group() or r.result == NOT_USED:
             continue
-        keys = {r.key("Macola"), r.key("SAP")} - {""}
-        for k in keys:
-            places.setdefault(k, []).append(i)
-    for k, idx in places.items():
-        idx = sorted(set(idx))
+        for k in {r.key("Macola"), r.key("SAP")} - {""}:
+            places.setdefault(fam.find(k), set()).add(i)
+    for root, idx in places.items():
+        idx = sorted(idx)
         if len(idx) < 2:
             continue
-        mt = sum(_qty(rows[i].m) for i in idx if rows[i].m is not None and rows[i].key("Macola") == k)
-        st = sum(_qty(rows[i].s) for i in idx if rows[i].s is not None and rows[i].key("SAP") == k)
+        keys = {k for i in idx for k in (rows[i].key("Macola"), rows[i].key("SAP")) if k and fam.find(k) == root}
+        mt = sum(_qty(rows[i].m) for i in idx if rows[i].m is not None and rows[i].key("Macola") in keys)
+        st = sum(_qty(rows[i].s) for i in idx if rows[i].s is not None and rows[i].key("SAP") in keys)
         same = abs(mt - st) <= 1e-9
-        note = f"In {len(idx)} places: total Macola {mt:g}, SAP {st:g}" + (" (same)." if same else ".")
+        names: dict = {}
+        for i in idx:
+            for x in (rows[i].m, rows[i].s):  # Macola's way of writing a number first
+                if x is not None:
+                    names.setdefault(match_key(_given(x)), _given(x))
+        nums = [names[k] for k in sorted(names)]
+        together = f"; {', '.join(nums)} counted as one part" if len(keys) > 1 else ""
+        note = f"In {len(idx)} places: total Macola {mt:g}, SAP {st:g}" + (" (same)" if same else "") + together + "."
         for i in idx:
             r = rows[i]
             both = r.m is not None and r.s is not None
             if same and r.result in (DIFFERENT, CHECK) and r.status in (QTY_DIFFERS, "Extra line – review"):
                 r.result, r.reason = EXPLAINED, "Split differently, same total."
-            elif not same and r.status == "Extra line – review":
+            elif not same and r.status == "Extra line – review" and not both:
                 r.result = DIFFERENT
                 r.reason = f"Only in {'Macola' if r.m is not None else 'SAP'} on this row."
+                host = _host(rows, r)
+                if host is not None:
+                    r.reason = (f"Missing in SAP {_given(host.s)}: Macola has {_qty(r.m):g} of "
+                                f"{_given(r.m)} here, SAP none.")
             elif r.status == QTY_DIFFERS and both and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
-                r.result, r.reason = SAME, "This row agrees."  # the total differs, not this row
+                r.result, r.reason = SAME, "This row agrees."
+            if not same and r.result == SAME:
+                r.reason = "Match here; the part total differs (see the Different row)."
             r.notes.insert(0, note)
     return rows
 
@@ -399,11 +654,15 @@ def build(run, macola, sap) -> pd.DataFrame:
     inactive = inactive_line_ids(m_lines)
     rows = _rows_from_tree(run, m_lines, s_lines)
     pkg_keys = {match_key(p) for p in run.packaging.get("Part", [])} if not run.packaging.empty else set()
+    reps = _replacement_links(m_lines)
+    links = [(o, n) for o, n, *_ in reps]
     rows = _rule_obsolete(rows, m_lines)
+    rows = _rule_repair(rows, reps)
     rows = _rule_motor(rows)
+    rows = _rule_headers(rows)
     rows = _rule_paint(rows)
-    rows = _rule_packaging(rows, run.vocab, pkg_keys)
-    rows = _rule_totals(rows)
+    rows = _rule_packaging(rows, run.vocab, pkg_keys, links)
+    rows = _rule_totals(rows, links)
     for _, r in m_lines[m_lines["line_id"].astype(int).isin(inactive)].iterrows():
         rows.append(Row(m=r, result=NOT_USED, reason="Inactive in Macola on the as-of date; not compared."))
 
