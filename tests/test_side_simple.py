@@ -28,8 +28,11 @@ def _row(table, macola="", sap=""):
 
 
 def test_obsolete_replacements_pair_on_one_row(table):
+    # Macola on the replacement, SAP still on the old number: Check, never green (jacob 2026-12-14)
     r = _row(table, "790002-02", "79000201")
-    assert r["Result"] == simple.EXPLAINED and "replaces 790002-01" in r["Reason"]
+    assert r["Result"] == simple.CHECK and "replaces 790002-01" in r["Reason"]
+    assert "Confirm they are the same part" in r["Reason"]
+    # Macola on the obsolete number, SAP on the new one: explained
     r = _row(table, "790003-01", "79000305")
     assert r["Result"] == simple.EXPLAINED and "replaced by 790003-05" in r["Reason"]
 
@@ -114,12 +117,18 @@ def test_kit_gasket_missing_in_sap_kit_is_not_paired_with_another_gasket(table):
 
 
 def test_replacement_in_several_places_pairs_by_place_not_by_position(table):
+    # mirrors 37270411 / 37270401 (jacob 2026-12-14): SAP kit on the old number, Macola kit on the
+    # replacement. Paired for visibility, orange Check, and the totals keep the two numbers apart.
     kit = _row(table, "792705-11", "79270501")
-    assert kit["Macola qty"] == kit["SAP qty"] == 4.0 and kit["Result"] == simple.EXPLAINED
-    assert "SAP still uses the old number 79270501" in kit["Reason"]
+    assert kit["Macola qty"] == kit["SAP qty"] == 4.0 and kit["Result"] == simple.CHECK
+    assert kit["Reason"].startswith("In 2 places: total Macola 5, SAP 1.")
+    assert ("SAP uses 79270501; Macola uses 792705-11, which its description says replaces 792705-01. "
+            "Confirm they are the same part; if yes, change 79270501 to 79270511 on the master BOM.") in kit["Reason"]
+    assert "counted as one part" not in kit["Reason"]
     top = _row(table, "792705-11", "79270511")
     assert top["Macola qty"] == top["SAP qty"] == 1.0 and top["Result"] == simple.SAME
-    assert "total Macola 5, SAP 5 (same)" in top["Reason"]
+    assert "total Macola 5, SAP 1." in top["Reason"] and "(same)" not in top["Reason"]
+    assert "see the Check row" in top["Reason"]
 
 
 def test_motor_phantom_header_sits_above_the_motor_row(table):

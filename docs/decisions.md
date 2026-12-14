@@ -539,3 +539,11 @@ the top coat to the US paint and quantity (jacob). Choices made while building, 
 - **Validation measure**: Diego's flags caught / mislabelled / missed, contradictions, tool-only to confirm. The
   part count is an appendix (`python -m bom_compare.diego_check`).
 
+
+## Replacement direction in the Side by side (jacob, 2026-12-14, v0.9.13)
+- Macola's "X REPLACES Y" / "Y OBS-REPLACED BY X" pairs the two numbers on one row, but direction matters.
+- Macola on the old number Y, SAP on the new number X: Explained (green), counted as one part in the totals.
+- Macola on the replacement X, SAP still on the old number Y (real case: SAP kit 37283104 holds 37270401,
+  Macola kit 372831-04 holds 372704-11 "REPLACES 372704-01"): Check (orange), never green. SAP shows them as
+  two materials, but they may still be the same physical part, so a person confirms; if yes, change the kit
+  to the new number on the master BOM. The totals keep the two numbers apart (37270411: Macola 7, SAP 3).
