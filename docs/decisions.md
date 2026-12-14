@@ -547,3 +547,14 @@ the top coat to the US paint and quantity (jacob). Choices made while building, 
   Macola kit 372831-04 holds 372704-11 "REPLACES 372704-01"): Check (orange), never green. SAP shows them as
   two materials, but they may still be the same physical part, so a person confirms; if yes, change the kit
   to the new number on the master BOM. The totals keep the two numbers apart (37270411: Macola 7, SAP 3).
+
+## Side by side: machining / raw-casting lines (jacob 2026-12-14)
+Macola lists some purchased finished parts (e.g. 305235-01, 302371-25, 301115-01) with child lines for
+machining labour and the raw casting; SAP correctly lists the finished part as one part. In the Side by side
+such a Macola child line is green Explained ("Macola machining/raw-casting step ... Acceptable.") only when
+ALL hold: the Macola parent is paired by number with a SAP part that has no contents, and either
+(a) child number = parent number + "-X" and the description has MACH / MACHINING, or
+(b) child number = parent number with the first digit changed to 5 (any 2-digit suffix, e.g. 505235-00,
+502371-50) and the description has RAW / CSTG / CASTING.
+Everything else inside a SAP single-part kit stays Check. The note names the pattern that fired. Summary
+shows "Explained: machining/raw lines". Patterns: constants under "Rule 5" in src/bom_compare/simple.py.

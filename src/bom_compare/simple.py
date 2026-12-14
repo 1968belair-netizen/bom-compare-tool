@@ -17,7 +17,14 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
 4. Packaging renumbered in SAP: a description-similarity match is SUGGESTED only ('Proposed match,
    confirm', orange, with the similarity). Packaging may differ on purpose (e.g. BITZER Germany uses a
    sticker BITZER US does not), so packaging rows are orange, never red.
-5. A part in several places gets its totals on each row ('In 3 places: Macola 7, SAP 3'); the same note
+5. Machining / raw-casting lines (jacob 2026-12-14): Macola sometimes lists a purchased finished part
+   (e.g. a housing cover) with child lines for its machining labour and raw casting; SAP correctly buys
+   the finished part as ONE part. Such a child is green Explained only when ALL hold (see
+   _manufacturing_step): its Macola parent is paired by number with a SAP single part (no contents), and
+   either the child number is the parent number + '-X' with MACH in the description, or the child number
+   is the parent's with the first digit changed to 5 (any 2-digit suffix) with RAW / CSTG / CASTING in
+   the description. Anything else inside a SAP single-part kit stays Check.
+6. A part in several places gets its totals on each row ('In 3 places: Macola 7, SAP 3'); the same note
    is not repeated on every row.
 
 Raw numbers, descriptions and quantities are never changed. Every active Macola line, every inactive
@@ -77,6 +84,14 @@ _PAINT_DRUM = re.compile(r"DRUM")
 _PAINT = re.compile(r"\bPNT\b|PAINT|TOP ?COAT|HARDENER|PRIMER|THINNER|LACQUER")
 _TOP_COAT = re.compile(r"TOP ?COAT")
 _STICKER = re.compile(r"STICKER")
+
+# Rule 5 (machining / raw casting): edit these lists to widen or narrow the rule.
+MACHINING_SUFFIXES = ("-X",)  # child number = parent number + this
+MACHINING_WORDS = re.compile(r"\bMACH\b|\bMACHINING\b|\bMACH LB")
+RAW_FIRST_DIGIT = "5"  # raw casting number = parent number with its first digit changed to this
+RAW_WORDS = re.compile(r"\bRAW\b|\bCSTG\b|\bCASTING\b")
+MACHINING_RAW_TAG = "Macola machining/raw-casting step"
+_BASE = re.compile(r"^(\d)(\d{5})-(\d{2})$")
 
 
 class SimpleCheckError(AssertionError):
@@ -609,7 +624,41 @@ def _rule_repair(rows: list, reps: list) -> list:
     return rows
 
 
-# ---------------------------------------------------------------- rule 5: parts in several places
+# ---------------------------------------------------------------- rule 5: machining / raw casting
+
+def _manufacturing_step(parent_num: str, child_num: str, child_desc: str) -> str:
+    """Which pattern ties a Macola child line to its purchased-finished parent, or ''."""
+    p, c, d = parent_num.strip().upper(), child_num.strip().upper(), " " + child_desc.upper() + " "
+    for suf in MACHINING_SUFFIXES:
+        if c == p + suf and MACHINING_WORDS.search(d):
+            word = MACHINING_WORDS.search(d).group(0)
+            return f"machining labour: number {c} = parent {p} + '{suf}', description has '{word}'"
+    pm, cm = _BASE.match(p), _BASE.match(c)
+    if pm and cm and pm.group(1) != RAW_FIRST_DIGIT and cm.group(1) == RAW_FIRST_DIGIT \
+            and cm.group(2) == pm.group(2) and RAW_WORDS.search(d):
+        word = RAW_WORDS.search(d).group(0)
+        return (f"raw casting: number {c} = parent {p} with first digit {RAW_FIRST_DIGIT}, "
+                f"description has '{word}'")
+    return ""
+
+
+def _rule_machining_raw(rows: list) -> list:
+    by_mline = {int(r.m["line_id"]): r for r in rows if r.m is not None}
+    for r in rows:
+        if r.m is None or r.s is not None or r.result not in (CHECK, DIFFERENT) or _parent(r.m) is None:
+            continue  # only a Macola-only line still open
+        host = by_mline.get(_parent(r.m))
+        if host is None or host.s is None or bool(host.s["has_children"]) or host.key("Macola") != host.key("SAP"):
+            continue  # parent must be one SAP part, paired by the same number
+        why = _manufacturing_step(_given(host.m), _given(r.m), str(r.m["description"] or ""))
+        if why:
+            r.result = EXPLAINED
+            r.reason = (f"{MACHINING_RAW_TAG} of purchased part {_given(host.m)} ({why}); SAP buys the "
+                        f"finished part {_given(host.s)} as one part. Acceptable.")
+    return rows
+
+
+# ---------------------------------------------------------------- rule 6: parts in several places
 
 def _host(rows: list, r: Row):
     """The row of a Macola-only line's parent when that parent is a SAP group too (kit with components)."""
@@ -626,7 +675,7 @@ def _rule_totals(rows: list, links: list) -> list:
     fam = _Families(links)
     places: dict = {}
     for i, r in enumerate(rows):
-        if r.is_group() or r.result == NOT_USED:
+        if r.is_group() or r.result == NOT_USED or r.reason.startswith(MACHINING_RAW_TAG):
             continue
         for k in {r.key("Macola"), r.key("SAP")} - {""}:
             places.setdefault(fam.find(k), set()).add(i)
@@ -686,6 +735,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_headers(rows)
     rows = _rule_paint(rows)
     rows = _rule_packaging(rows, run.vocab, pkg_keys, links)
+    rows = _rule_machining_raw(rows)
     # a part SAP still has on its superseded number is NOT the same part for the totals
     apart = {frozenset((r.key("Macola"), r.key("SAP"))) for r in rows if r.superseded}
     rows = _rule_totals(rows, [(o, n) for o, n in links if frozenset((o, n)) not in apart])
@@ -726,6 +776,11 @@ def counts(table: pd.DataFrame) -> dict:
     return {k: int((table["Result"] == k).sum()) for k in RESULTS}
 
 
+def machining_raw_count(table: pd.DataFrame) -> int:
+    return int(((table["Result"] == EXPLAINED) & table["Reason"].astype(str).str.contains(MACHINING_RAW_TAG,
+                                                                                         regex=False)).sum())
+
+
 # ---------------------------------------------------------------- write
 
 FONT = "Tahoma"
@@ -756,7 +811,12 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
         ws.cell(row=i, column=1, value=k).fill = PatternFill("solid", fgColor=FILL[k])
         ws.cell(row=i, column=2, value=n[k])
         ws.cell(row=i, column=3, value=MEANING[k])
-    r = 5 + len(RESULTS) + 1
+    r = 5 + len(RESULTS)
+    ws.cell(row=r, column=1, value="Explained: machining/raw lines")
+    ws.cell(row=r, column=2, value=machining_raw_count(table))
+    ws.cell(row=r, column=3, value="Part of Explained: Macola machining labour / raw casting lines of a purchased "
+                                   "finished part that SAP lists as one part (acceptable).")
+    r += 2
     ws.cell(row=r, column=1, value="Read the 'Side by side' sheet: filter column Result on Different and Check.")
     r += 2
     for label, value in [("Tool version", __version__), *(info or [])]:

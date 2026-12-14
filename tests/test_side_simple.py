@@ -145,3 +145,62 @@ def test_empty_paint_phantoms_hollowed_and_paint_units_explained(table):
         assert _row(table, sap=n)["Result"] == simple.NOT_USED
     drum = _row(table, "791254-55", "59000696")
     assert "different units or basis" in drum["Reason"] and "KG is never converted" in drum["Reason"]
+
+
+@pytest.mark.parametrize("macola,parent,pattern", [
+    ("395235-01-X", "395235-01", "machining labour"), ("595235-00", "395235-01", "raw casting"),
+    ("592371-50", "392371-25", "raw casting"), ("392371-25-X", "392371-25", "machining labour"),
+    ("391115-01-X", "391115-01", "machining labour"), ("591115-00", "391115-01", "raw casting"),
+])
+def test_machining_and_raw_casting_lines_of_purchased_part_are_explained(table, macola, parent, pattern):
+    # mirrors 305235-01, 302371-25, 301115-01 on the real 4PE-12 run (jacob 2026-12-14)
+    row = _row(table, macola)
+    assert row["SAP number"] == "" and row["Result"] == simple.EXPLAINED
+    assert row["Reason"].startswith(f"{simple.MACHINING_RAW_TAG} of purchased part {parent} ({pattern}:")
+    assert row["Reason"].endswith("as one part. Acceptable.")
+    assert _row(table, parent, parent.replace("-", ""))["Result"] == simple.GROUP
+
+
+@pytest.mark.parametrize("macola", ["797001-01", "597002-00", "397003-01-X", "391115-01-Y"])
+def test_other_lines_inside_a_sap_single_part_stay_check(table, macola):
+    row = _row(table, macola)
+    assert row["Result"] in (simple.CHECK, simple.DIFFERENT)
+    assert simple.MACHINING_RAW_TAG not in row["Reason"]
+
+
+def test_manufacturing_step_patterns():
+    step = simple._manufacturing_step
+    assert step("305235-01", "305235-01-X", "HSG,CVR,4VC..4NC-12,MACH LBR").startswith("machining labour")
+    assert step("305235-01", "505235-00", "HSG,CVR,4VC..4NC.12,RAW CSTG").startswith("raw casting")
+    assert step("302371-25", "502371-50", "HEAD,CYL,CE4,AIR,RAW CSTG NEW ECOLINE").startswith("raw casting")
+    assert step("302371-25", "302371-25-X", "HEAD,CYL,CE4,AIR,MFLR,MACH LB NEW ECOLINE").startswith("machining")
+    assert step("301115-01", "301115-01-X", "SHFT,ECC,C4,5-10HP,MACH LBR").startswith("machining labour")
+    assert step("301115-01", "501115-00", "SHFT,ECC,RAW,5.5..20HP,PUMP").startswith("raw casting")
+    assert step("305235-01", "505235-00", "HSG,CVR,4VC..4NC.12") == ""          # number alone is not enough
+    assert step("305235-01", "305235-01-X", "HSG,CVR,4VC") == ""                # -X alone is not enough
+    assert step("305235-01", "505236-00", "HSG,CVR,RAW CSTG") == ""             # other base number
+    assert step("305235-01", "302371-25-X", "HEAD,CYL,MACH LBR") == ""          # -X of another part
+    assert step("305235-01", "792704-11", "GSKT,FLAT,DRAW") == ""               # DRAW is not RAW
+
+
+def test_summary_counts_machining_raw_lines(table, tmp_path):
+    assert simple.machining_raw_count(table) == 6
+    out = simple.write_workbook(table, tmp_path / "s.xlsx", model="SIM")
+    ws = load_workbook(out)[simple.SUMMARY]
+    found = [r for r in ws.iter_rows(values_only=True) if r[0] == "Explained: machining/raw lines"]
+    assert found and found[0][1] == 6
+
+
+def test_machining_raw_rule_with_layer2_kit_detection():
+    # the app's path: layer 2 marks kit contents 'Inside SAP kit'; only the -X / raw lines turn green
+    from bom_compare import parttypes, pipeline
+    from bom_compare.units import UnitMap
+    m = load_macola_frame(f.macola_frame(), model=f.MODEL)
+    s = load_sap_rawdata(f.sap_frame(), source_name=f.SAP_FILE_NAME)
+    l2 = pipeline._layer2(m, s, None, UnitMap(), [], parttypes.from_frames(None, None), set())
+    t = simple.build(run_comparison(m, s, UnitMap(), part_matches=l2.part_matches, group_map=l2.group_map,
+                                    layer2_built=True), m, s)
+    assert simple.machining_raw_count(t) == 6
+    for num in ("797001-01", "597002-00", "397003-01-X", "391115-01-Y"):
+        row = _row(t, num)
+        assert row["Result"] == simple.CHECK and row["Reason"].startswith("Inside SAP kit"), num

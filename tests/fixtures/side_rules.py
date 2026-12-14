@@ -8,6 +8,8 @@ what jacob saw on a real production-order BOM vs Macola, no real data:
 3. paint: Macola has one 50 GA DRUM part, SAP splits paint into Top Coat / hardener / primer phantoms
 4. packaging renumbered in SAP with a near-identical description
 5. one part in several places (Macola total 7, SAP total 3)
+6. purchased finished parts that Macola lists with machining labour (-X) and raw casting (5xxxxx) child
+   lines while SAP lists the finished part as one part; plus negatives that must stay Check
 """
 
 from __future__ import annotations
@@ -46,6 +48,20 @@ MACOLA_TREE = [
     (2, "995-0001-09", "BAG,POLY,ZIPLOCK,5x7,4MIL #S-3120 **1 box = 1,000**VMI", "", 1, "EA", {}),
     (2, "995-0001-02", "BAG,POLY,HEATSEAL,3x5,2MIL,VM S-943,1000/PK", "", 1, "EA", {}),  # no SAP 3x5 bag
     (1, "792705-11", "GSKT,FLAT REPLACES 792705-01", "", 1, "EA", {}),
+    # 6: machining labour / raw casting under a purchased finished part (SAP: one part)
+    (1, "395235-01", "HSG,CVR,SIM..12", "", 1, "EA", {"pur_or_mfg": "M"}),
+    (2, "395235-01-X", "HSG,CVR,SIM-12,MACH LBR", "", 1, "EA", {}),
+    (2, "595235-00", "HSG,CVR,SIM.12,RAW CSTG", "", 1, "EA", {}),
+    (2, "797001-01", "SCR,HEX,M8", "", 4, "EA", {}),                       # negative: normal part
+    (2, "597002-00", "SPACER,RAW FINISH", "", 1, "EA", {}),                # negative: RAW, other number
+    (2, "397003-01-X", "SPACER,MACH LBR", "", 1, "EA", {}),                # negative: -X of another part
+    (1, "392371-25", "HEAD,CYL,SIM,AIR,MFLR NEW ECOLINE", "", 2, "EA", {"pur_or_mfg": "M"}),
+    (2, "592371-50", "HEAD,CYL,SIM,AIR,RAW CSTG NEW ECOLINE", "", 1, "EA", {}),
+    (2, "392371-25-X", "HEAD,CYL,SIM,AIR,MFLR,MACH LB NEW ECOLINE", "", 1, "EA", {}),
+    (1, "391115-01", "SHFT,ECC,SIM,PUMP", "", 1, "EA", {"pur_or_mfg": "M"}),
+    (2, "391115-01-X", "SHFT,ECC,SIM,MACH LBR", "", 1, "EA", {}),
+    (2, "591115-00", "SHFT,ECC,RAW,SIM,PUMP", "", 1, "EA", {}),
+    (2, "391115-01-Y", "SHFT,ECC,SIM,HEAT TREAT", "", 1, "EA", {}),      # negative: no MACH, not -X
 ]
 
 # (material, description, qty, unit, phantom): rows in sequence, a phantom owns the rows after it.
@@ -82,6 +98,9 @@ SAP_ROWS = [
     ("80419118", "Acc. kit op. instruction", "1", "PC", "X"),
     ("59000991", "BAG,POLY,HEATSEAL,4x6,2MIL,", "1", "PC", ""),
     ("59000993", "BAG,POLY,ZIPLOCK,5x7,4MIL", "1", "PC", ""),
+    ("39523501", "Housing cover SIM-12", "1", "PC", ""),
+    ("39237125", "Cylind. head air, SIM", "2", "PC", ""),
+    ("39111501", "Eccent.shaft, pump lubric.", "1", "PC", ""),
 ]
 
 
