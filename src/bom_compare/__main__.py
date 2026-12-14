@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .pipeline import PipelineError, RunOptions, TwoDateOptions, run_full, run_two_dates, search_models
 from .report import NoSilentDropsError
-from .corrections import OUTPUT_BOTH, OUTPUT_CORRECTIONS
+from .corrections import OUTPUT_BOTH, OUTPUT_CORRECTIONS, OUTPUT_SIDE
 from .units import DEFAULT_TOLERANCE
 
 EXIT_OK, EXIT_ERROR, EXIT_DROPPED = 0, 1, 2
@@ -42,9 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--validated-by", default="",
                    help="Only after the plan 9.4 validation gate is signed off: name and date")
     p.add_argument("--out", type=Path, help="Output .xlsx file or folder (default: output\\)")
-    p.add_argument("--output", choices=[OUTPUT_CORRECTIONS, OUTPUT_BOTH], default=OUTPUT_CORRECTIONS,
-                   help="corrections = the Corrections workbook only (default); both = Corrections + details "
-                        "(the full report, written at --out)")
+    p.add_argument("--output", choices=[OUTPUT_SIDE, OUTPUT_CORRECTIONS, OUTPUT_BOTH], default=OUTPUT_SIDE,
+                   help="side = the simple Side by side workbook (default, written at --out); advanced: "
+                        "corrections = the Corrections workbook only; both = Corrections + details")
     p.add_argument("--model-list", type=Path, metavar="FILE",
                    help="Macola model -> SAP material list (sheet Tabelle1; default: setting, else newest in local folder)")
     p.add_argument("--family-folder", type=Path, metavar="FOLDER",
@@ -113,6 +113,8 @@ def main(argv=None) -> int:
         print(f"ERROR: {e}")
         return EXIT_ERROR
 
+    if getattr(result, "side_path", None):
+        print(f"Wrote {result.side_path}")
     if result.details_path:
         print(f"Wrote {result.details_path}")
     if result.corrections_path:

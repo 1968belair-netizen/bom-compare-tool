@@ -34,7 +34,7 @@ class FormValues:
     out_folder: str = ""
     configurable_material: str = ""    # SAP configurable material (super BOM), optional
     configured_material: str = ""      # SAP configured material (variant), optional
-    output: str = "corrections"        # "corrections" (Corrections only, default) or "both" (Corrections + details)
+    output: str = "side"               # "side" (Side by side, default); advanced: "corrections" or "both"
 
 
 class InputError(ValueError):
@@ -94,9 +94,9 @@ def build_options(v: FormValues, now: _dt.datetime | None = None):
     out = folder / f"BOM_compare_{safe_name(label)}_{stamp}.xlsx"
     extra = {}
     fields = getattr(backend.RunOptions, "__dataclass_fields__", {})
-    output = (getattr(v, "output", "") or "corrections").strip()
-    if output not in ("corrections", "both"):
-        raise InputError("Choose 'Corrections only' or 'Corrections + details'.")
+    output = (getattr(v, "output", "") or "side").strip()
+    if output not in ("side", "corrections", "both"):
+        raise InputError("Choose 'Side by side' or 'Advanced: full report'.")
     if "output" in fields:
         extra["output"] = output
     for name in ("configurable_material", "configured_material"):

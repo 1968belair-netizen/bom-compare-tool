@@ -97,7 +97,9 @@ LEFTOVER_WORDS = ("EMPTY PHANTOM", "NO SELECTION")
 
 OUTPUT_CORRECTIONS = "corrections"  # "Corrections only" (form default)
 OUTPUT_BOTH = "both"  # "Corrections + details"
-OUTPUT_LABELS = {OUTPUT_CORRECTIONS: "Corrections only", OUTPUT_BOTH: "Corrections + details"}
+OUTPUT_SIDE = "side"  # jacob 2026-12-14: the simple Side by side workbook (form and command-line default)
+OUTPUT_LABELS = {OUTPUT_SIDE: "Side by side", OUTPUT_CORRECTIONS: "Corrections only",
+                 OUTPUT_BOTH: "Corrections + details"}
 
 
 class CorrectionsError(AssertionError):
