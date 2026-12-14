@@ -23,7 +23,7 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
    _manufacturing_step): its Macola parent is paired by number with a SAP single part (no contents), and
    either the child number is the parent number + '-X' with MACH in the description, or the child number
    is the parent's with the first digit changed to 5 (any 2-digit suffix) with RAW / CSTG / CASTING in
-   the description. Anything else inside a SAP single-part kit stays Check.
+   the description. Anything else inside a SAP single-part kit stays Check (rule 11 may add a note).
 6. A part in several places gets its totals on each row ('In 3 places: Macola 7, SAP 3'); the same note
    is not repeated on every row. Macola lines inside a part that SAP lists as ONE part (kit, packaging
    group without contents in the export) are Check 'Inside SAP ...' and left out of the totals.
@@ -36,6 +36,11 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
    same factor the group header says it is likely a selection / configuration difference.
 10. SAP-only 'Reman ...' option groups are known (awaiting dependency changes on the master BOM): one
     orange header row at the end, the lines below it, folded in an Excel outline group.
+11. Possibly delivered assembled (jacob 2026-12-14, 302238-40 piston/rod assembly): Macola lines inside an
+    assembly that SAP lists as ONE part stay Check, but when that SAP line is a real (non-phantom: Phantom
+    item not X) single part with no contents in the export, paired by the same number (or an explained
+    replacement), the note adds 'Possible explanation: SAP may deliver assembly ... assembled ... Confirm.'
+    A SAP phantom without contents gets no such note (phantoms are exploded; its parts are not issued).
 Every row shows its parent on each BOM ('Macola parent', 'SAP parent'), so no line is an orphan.
 
 Raw numbers, descriptions and quantities are never changed. Every active Macola line, every inactive
@@ -103,6 +108,10 @@ MACHINING_WORDS = re.compile(r"\bMACH\b|\bMACHINING\b|\bMACH LB")
 RAW_FIRST_DIGIT = "5"  # raw casting number = parent number with its first digit changed to this
 RAW_WORDS = re.compile(r"\bRAW\b|\bCSTG\b|\bCASTING\b")
 MACHINING_RAW_TAG = "Macola machining/raw-casting step"
+# Rule 11: Macola lines inside an assembly SAP may deliver assembled (non-phantom single part): Check + note
+ASSEMBLED_TAG = "Possible explanation (SAP line is a non-phantom single part):"
+ASSEMBLED_WHY = ("SAP may deliver assembly {sap} to production already assembled (listed as one part), so its "
+                 "components are not in the SAP production BOM. Confirm.")
 _BASE = re.compile(r"^(\d)(\d{5})-(\d{2})$")
 
 # Rule 7: a Macola-only and a SAP-only line with (nearly) the same description are proposed as one part
@@ -832,9 +841,20 @@ def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> lis
     return rows
 
 
+def _delivered_assembled(host: Row) -> bool:
+    """Rule 11 (note only, rows stay Check): the SAP line is a real (non-phantom) single part, paired with the
+    Macola assembly by the same number (or by an explained replacement). A phantom is exploded into the production order, so a phantom
+    without contents is NOT this case; nor is a pair proposed by description only."""
+    if host.s is None or bool(host.s["has_children"]) or bool(host.s.get("is_phantom", False)):
+        return False
+    return host.key("Macola") == host.key("SAP") or (host.result == EXPLAINED and not host.superseded)
+
+
 def _rule_inside_sap_part(rows: list) -> list:
     """Macola lines (at any depth) inside a part that SAP lists as ONE part: SAP cannot show them, so they
-    are Check, say so, and are left out of the per-part totals (no 'SAP 0')."""
+    are Check, say so, and are left out of the per-part totals (no 'SAP 0'). When that SAP line is a
+    non-phantom single part paired by number (rule 11), the note adds a possible explanation: delivered
+    assembled. They stay Check (jacob 2026-12-14: confirm, don't assume)."""
     for r in rows:
         host = _sap_part_host(rows, r)
         if host is None:
@@ -845,8 +865,12 @@ def _rule_inside_sap_part(rows: list) -> list:
         if r.result == DIFFERENT:
             r.result = CHECK
         if "Inside SAP" not in r.reason:
-            r.reason = (f"Inside SAP {_given(host.s)} (Macola {_given(host.m)}); the SAP export lists it as one "
-                        f"part, not its contents. " + r.reason.replace("In Macola only.", "").strip()).strip()
+            what = ("it is a SAP phantom with no contents in the export, so this part is not issued"
+                    if bool(host.s.get("is_phantom", False)) else "the SAP export lists it as one part, not its contents")
+            r.reason = (f"Inside SAP {_given(host.s)} (Macola {_given(host.m)}); {what}. "
+                        + r.reason.replace("In Macola only.", "").strip()).strip()
+        if _delivered_assembled(host):
+            r.reason = f"{r.reason} {ASSEMBLED_TAG} {ASSEMBLED_WHY.format(sap=_given(host.s))}"
     return rows
 
 
@@ -1012,6 +1036,11 @@ def counts(table: pd.DataFrame) -> dict:
     return {k: int((table["Result"] == k).sum()) for k in RESULTS}
 
 
+def assembled_count(table: pd.DataFrame) -> int:
+    return int(((table["Result"] == CHECK) & table["Reason"].astype(str).str.contains(ASSEMBLED_TAG,
+                                                                                      regex=False)).sum())
+
+
 def machining_raw_count(table: pd.DataFrame) -> int:
     return int(((table["Result"] == EXPLAINED) & table["Reason"].astype(str).str.contains(MACHINING_RAW_TAG,
                                                                                          regex=False)).sum())
@@ -1053,6 +1082,11 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
     ws.cell(row=r, column=2, value=machining_raw_count(table))
     ws.cell(row=r, column=3, value="Part of Explained: Macola machining labour / raw casting lines of a purchased "
                                    "finished part that SAP lists as one part (acceptable).")
+    r += 1
+    ws.cell(row=r, column=1, value="Check: maybe delivered assembled")
+    ws.cell(row=r, column=2, value=assembled_count(table))
+    ws.cell(row=r, column=3, value="Part of Check: Macola lines inside an assembly that is a non-phantom single "
+                                   "part in SAP; possible explanation: delivered to production assembled. Confirm.")
     r += 1
     ws.cell(row=r, column=1, value="Check: Reman option lines")
     ws.cell(row=r, column=2, value=int((table["Reason"] == REMAN_LINE).sum()))
