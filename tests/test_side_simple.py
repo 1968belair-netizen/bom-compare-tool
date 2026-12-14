@@ -166,6 +166,8 @@ def test_other_lines_inside_a_sap_single_part_stay_check(table, macola):
     row = _row(table, macola)
     assert row["Result"] in (simple.CHECK, simple.DIFFERENT)
     assert simple.MACHINING_RAW_TAG not in row["Reason"]
+    # rule 11: the SAP parts here are non-phantom single parts paired by number -> possible explanation
+    assert simple.ASSEMBLED_TAG in row["Reason"] and row["Reason"].endswith("Confirm.")
 
 
 def test_manufacturing_step_patterns():
@@ -192,7 +194,8 @@ def test_summary_counts_machining_raw_lines(table, tmp_path):
 
 
 def test_machining_raw_rule_with_layer2_kit_detection():
-    # the app's path: layer 2 marks kit contents 'Inside SAP kit'; only the -X / raw lines turn green
+    # the app's path: layer 2 marks kit contents 'Inside SAP kit'; only the -X / raw lines turn green; the
+    # others stay Check with the rule 11 possible explanation
     from bom_compare import parttypes, pipeline
     from bom_compare.units import UnitMap
     m = load_macola_frame(f.macola_frame(), model=f.MODEL)
@@ -204,3 +207,4 @@ def test_machining_raw_rule_with_layer2_kit_detection():
     for num in ("797001-01", "597002-00", "397003-01-X", "391115-01-Y"):
         row = _row(t, num)
         assert row["Result"] == simple.CHECK and row["Reason"].startswith("Inside SAP kit"), num
+        assert simple.ASSEMBLED_TAG in row["Reason"], num
