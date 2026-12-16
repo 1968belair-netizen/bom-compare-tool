@@ -576,9 +576,8 @@ inactive, not compared" and "Macola has more lines of this part than the other s
 inactive lines are listed at the end; totals say it in numbers). The Summary has a "Words used" list
 (production-order BOM, master BOM, phantom, assembly, inactive in Macola).
 
-## Side by side: paint drum row in liters (jacob 2026-12-16; unit rule from 2026-12-07)
-The Macola "50 GA drum" row paired with SAP Top Coat stays light green Explained. Its note now shows both
-original quantities and their liter values (GA / GAL -> L at 3.785, Unit map): "Macola 0.085 GA (= 0.322 L);
-SAP 1 GAL (= 3.79 L) ... the amounts differ ... SAP's paint sits under a phantom counted by weight (0.295 KG)".
-The amounts are NOT made equal: after conversion they still differ (0.322 L vs 3.79 L on 4PE-12), so the
-note says so. KG is never converted; a KG line says the amount is not compared.
+## Side by side: paint drum row (jacob 2026-12-16; replaces the liters wording of PR 58)
+No liters conversion was agreed in chat. The Macola "50 GA drum" row paired with SAP Top Coat stays light
+green Explained. Its note shows both original quantities (e.g. Macola 0.085 GA; SAP 1 GAL), says by what
+factor they differ, and flags a possible COSTING issue (paint amount may be wrong in SAP; confirm with a paint
+person, fix the drum line under the Top Coat phantom on the master BOM, test in QR3). KG is never converted.
