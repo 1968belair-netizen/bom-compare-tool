@@ -161,3 +161,35 @@ def test_sap_on_new_number_while_macola_chain_is_inactive_is_green():
 
 def test_inactive_replacement_with_different_quantity_stays_check():
     assert _row(_washer_table("5"), sap="38215001")["Result"] != simple.EXPLAINED
+
+
+# ---------------------------------------------------------------- module wrapped by its own SAP phantom (jacob 2026-12-16)
+
+def _module_table():
+    tree = [
+        (1, "343502-60", "GRP,BOX,TERM,SIM", "", 1, "EA", _G),
+        (2, "347035-03", "INT,SE-B5,110/240V", "", 1, "EA", _M),
+        (3, "347035-01", "INT,SE-B3,OLD", "", 0, "EA", {}),
+        (1, "790900-01", "SCR,HEX", "", 1, "EA", {}),
+    ]
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=tree), model=MODEL)
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    rows = [("34350260", "Terminal box", "1", "PC", "X"), ("34703503", "Control module SE-B5 110-240V", "1", "PC", ""),
+            ("30809416", "Control module SE-B5 110-240V", "1", "PC", "X"),
+            ("34703503", "Control module SE-B5 110-240V", "1", "PC", ""),
+            ("79090001", "Screw", "1", "PC", "")]
+    s = load_sap_rawdata(pd.DataFrame([[f"{(i + 1) * 10:04d}", *r[:4], "L", r[4]] for i, r in enumerate(rows)],
+                                      columns=cols), source_name="BOM_6010_100099918_20261216.xlsx")
+    return simple.build(run_comparison(m, s), m, s)
+
+
+def test_module_in_its_own_sap_phantom_is_green():
+    t = _module_table()
+    print(t[["Macola number", "SAP number", "Result", "Reason"]].to_string())
+    own = t[(t["SAP number"] == "34703503") & (t["Macola number"] == "")]
+    assert len(own) == 1
+    r = own.iloc[0]
+    assert r["Result"] == simple.EXPLAINED and "own phantom 30809416" in r["Reason"]
+    paired = t[t["Macola number"] == "347035-03"].iloc[0]
+    assert "total Macola 1, SAP 2" not in paired["Reason"]
