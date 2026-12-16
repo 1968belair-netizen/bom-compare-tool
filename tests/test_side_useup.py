@@ -99,3 +99,34 @@ def test_sap_only_line_is_moved_under_its_own_parent_group():
     assert names == ["A", "AK", "B", "BK", "CAP"]
     # a line already inside its parent's block stays where it is
     assert simple._rule_place_sap_only(list(out)) == out
+
+
+# ---------------------------------------------------------------- bad pairing and quantity 0 (jacob 2026-12-16)
+
+def _full(lid, num, desc, **kw):
+    d = {"line_id": lid, "parent_line_id": None, "level": 1, "part_original": num, "description": desc,
+         "has_children": 0, "is_phantom": False, "qty_extended": 1.0, "unit": "EA"}
+    d.update(kw)
+    return pd.Series(d)
+
+
+def test_cable_is_never_one_row_with_a_paint_phantom():
+    from bom_compare import parttypes
+    vocab = parttypes.from_frames(None, None)
+    cable = _full(1, "344006-04", "CBL,GND,240/M6/M8 16mm2", has_children=1)
+    paint = _full(2, "30809346", "ALEXIT-hardener 455", is_phantom=True, unit="KG")
+    rows = simple._rule_split_incompatible([simple.Row(m=cable, s=paint, result=simple.GROUP)], vocab, [])
+    assert [(r.m is not None, r.s is not None) for r in rows] == [(True, False), (False, True)]
+    # same part type, different numbers: left alone (other rules decide)
+    other = _full(3, "344006-05", "CBL,GND,240/M6/M8 6mm2")
+    keep = simple._rule_split_incompatible([simple.Row(m=cable, s=other)], vocab, [])
+    assert len(keep) == 1
+
+
+def test_macola_quantity_zero_is_not_used_and_not_in_totals(table):
+    r = _row(table, "315220-01-X")  # unaffected by the rule: quantity 1
+    assert r["Result"] == simple.EXPLAINED
+    rows = [simple.Row(m=_full(5, "344006-03", "CBL,GND,6mm2", qty_extended=0.0), result=simple.DIFFERENT,
+                       reason="x")]
+    out = simple._rule_zero_qty(rows)
+    assert out[0].result == simple.NOT_USED and "quantity is 0" in out[0].reason
