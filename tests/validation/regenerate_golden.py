@@ -28,6 +28,11 @@ def build_snapshot(out_dir: Path) -> dict:
     from bom_compare.pipeline import RunOptions, run
 
     model_list._places = lambda: []  # never a real model list from local\ in the golden file
+    from bom_compare import units  # same test-only litre rows as tests/conftest.py (fixtures use litres)
+    if not any(r[4] == "test only" for r in units.DEFAULT_UNIT_MAP_ROWS):
+        units.DEFAULT_UNIT_MAP_ROWS = list(units.DEFAULT_UNIT_MAP_ROWS) + [
+            ("GA", "L", 3.78541, units.KIND_CONVERT, "test only"),
+            ("GAL", "L", 3.78541, units.KIND_CONVERT, "test only")]
     from bom_compare.validation import workbook_snapshot
 
     sap_path = out_dir / syn.SAP_FILE_NAME

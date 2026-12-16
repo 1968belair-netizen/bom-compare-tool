@@ -63,7 +63,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import __version__, order_issues, parttypes
+from . import __version__, findings, order_issues, parttypes
 from .categories import PACKAGING, categorize
 from .compare import CONVERTED_MATCH, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS, UNIT_MISMATCH
 from .normalize import match_key, normalize_unit
@@ -128,9 +128,8 @@ ASSEMBLED_TAG = "Part of assembly"
 ASSEMBLED_WHY = ("Part of assembly {mac} (SAP {sap}). SAP issues this assembly to production as one finished "
                  "part (it is not a phantom), so its parts are not listed separately on the SAP production "
                  "BOM. Only phantoms are broken down into their parts. Acceptable.")
-EMPTY_PHANTOM_WHY = ("Part of {mac} in Macola. SAP has {sap} as a phantom (a group SAP breaks down into its parts) "
-                     "but shows no parts under it, so SAP will not issue this part to production. Check the "
-                     "phantom's contents on the master BOM.")
+EMPTY_PHANTOM_WHY = ("SAP phantom {sap} has no parts under it in the export, so SAP issues nothing for it. "
+                     "Affected Macola part: {part}, part of {mac}. Check the phantom's contents on the master BOM.")
 DESC_ONLY_WHY = ("Part of {mac} in Macola. SAP lists {sap} as one part; {mac} and {sap} were only matched by "
                  "description, so confirm they are the same and that {sap} includes this part.")
 SUPERSEDED_HOST_WHY = ("Part of {mac} in Macola. SAP lists {sap} as one part; see the Check row of {sap} first "
@@ -222,6 +221,8 @@ def _first_result(status: str, note: str, row: Row) -> tuple:
         return NOT_USED, note
     if status == CONVERTED_MATCH:
         return CHECK, note or report.STATUS_MEANING.get(status, "")
+    if status == findings.SAP_OBSOLETE:  # row 28: orange like row 29 (jacob 2026-12-16)
+        return CHECK, note or report.STATUS_MEANING.get(status, "")
     fill = report.STATUS_FILL.get(status)
     words = note or report.STATUS_MEANING.get(status, "") or status
     if fill == report.RED:
@@ -244,6 +245,7 @@ def _rows_from_tree(run, macola: pd.DataFrame, sap: pd.DataFrame) -> list:
 
 # Rule 12: notes from the detailed comparison in plain words (jacob / Miguel 2026-12-16: the team is new to
 # SAP, so a note must not assume SAP knowledge, and noise that explains nothing is dropped). Applied in order.
+OBSOLETE_LEAD = "Obsolete number:"  # rows 28 and 29 share this lead and the Check colour (jacob 2026-12-16)
 _PLAIN = [(re.compile(a), b) for a, b in (
     (r"EA = PC \(Unit map\)\.", ""),
     (r"Quantities on these two lines differ; the part's total per model is judged on 'Parts compared'\.", ""),
@@ -256,14 +258,19 @@ _PLAIN = [(re.compile(a), b) for a, b in (
     (r"\bIn SAP only\.", ONLY_SAP),
     (r"\bIn Macola only\.", ONLY_MACOLA),
     (r"SAP phantom with no components\.",
-     "SAP phantom with no parts under it in the export, so SAP issues nothing for it."),
+     "SAP phantom {SAPNUM} has no parts under it in the export, so SAP issues nothing for it."),
     (r"Has components in Macola; single line in SAP\.",
      "Macola lists the parts of this group or assembly; SAP has it as one line."),
     (r"Has components in SAP; single line in Macola\.",
      "SAP lists parts under this line; Macola has it as one part."),
     (r"Obsolete by description \('([^']*)'(?:, replaced by ([^)]*))?\)\.",
-     lambda m: f"Macola's description marks this part obsolete ('{m.group(1)}')"
+     lambda m: f"{OBSOLETE_LEAD} Macola's description marks this part obsolete ('{m.group(1)}')"
                + (f" and replaced by {m.group(2)}" if m.group(2) else "") + ", but Macola still uses it."),
+    (r"Macola's description says (\S+) was replaced by (\S+); SAP has neither number here\.",
+     rf"{OBSOLETE_LEAD} Macola still uses \1, but its description says it was replaced by \2; SAP has "
+     r"neither number. Confirm which part to use."),
+    (r"SAP uses a part that's obsolete in Macola \(",
+     f"{OBSOLETE_LEAD} SAP uses a part that Macola has marked obsolete ("),
     (r"only as a phantom with no components", "only as an empty phantom (no parts under it in the export)"),
     (r"The part will not be issued from SAP\.", "SAP will not issue this part to production."),
     (r"SAP has the replacement (\S+): counted as a match; old part (\S+) obsolete in Macola "
@@ -282,6 +289,8 @@ _REPLACES = re.compile(r"Replaces ([^()]+?) \(from the description\)\.")
 
 def _clean(reason: str) -> str:
     """Plain words (rule 12), then drop repeated sentences."""
+    if "SAP has neither number here" in reason:  # says the same as the 'Obsolete by description' sentence
+        reason = re.sub(r"Obsolete by description \('[^']*'(?:, replaced by [^)]*)?\)\.\s*", "", reason)
     for rx, new in _PLAIN:
         reason = rx.sub(new, reason)
     # 'Replaces x (from the description).' repeats a replacement note when there is one
@@ -979,7 +988,7 @@ def _rule_inside_sap_part(rows: list) -> list:
         r.in_sap_part = True
         if r.result in (NOT_USED, GROUP) or (r.result == EXPLAINED and r.reason.startswith(MACHINING_RAW_TAG)):
             continue
-        names = {"mac": _given(host.m), "sap": _given(host.s)}
+        names = {"mac": _given(host.m), "sap": _given(host.s), "part": _given(r.m)}
         r.status, r.notes = "", []
         if _delivered_assembled(host):
             r.result, r.reason = EXPLAINED, ASSEMBLED_WHY.format(**names)
@@ -988,7 +997,7 @@ def _rule_inside_sap_part(rows: list) -> list:
             continue
         r.result = CHECK
         if bool(host.s.get("is_phantom", False)):
-            r.reason = EMPTY_PHANTOM_WHY.format(**names)
+            r.result, r.reason = DIFFERENT, EMPTY_PHANTOM_WHY.format(**names)  # same colour as an empty SAP phantom
         elif host.superseded:
             r.reason = SUPERSEDED_HOST_WHY.format(**names)
         else:
@@ -1115,6 +1124,10 @@ def build(run, macola, sap) -> pd.DataFrame:
         if r.result in (SAME, GROUP) and not r.notes and r.reason.startswith("Contents compared"):
             r.reason = ""
         reason = _clean(" ".join([*r.notes, r.reason]))
+        if r.s is not None:
+            reason = reason.replace("{SAPNUM}", _given(r.s))
+        if OBSOLETE_LEAD in reason and r.result == DIFFERENT and r.s is None:
+            r.result = CHECK  # a Macola line that is obsolete by its own description: confirm, not an error
         if not reason and r.result in (DIFFERENT, CHECK) and r.one_sided and not r.is_group():
             reason = ONLY_MACOLA if r.m is not None else ONLY_SAP
         rec = {c: "" for c in COLUMNS}

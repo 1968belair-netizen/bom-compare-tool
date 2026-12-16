@@ -301,7 +301,7 @@ def manufacturing_step(number, description) -> str:
 
 
 def _same_amount(q1, u1, q2, u2) -> bool:
-    """Same quantity, converting through the default Unit map (EA = PC, L <-> GA/GAL; KG never)."""
+    """Same quantity, converting through the default Unit map (EA = PC, GA = GAL; no litre conversion; KG never)."""
     from .units import DEFAULT_TOLERANCE, UnitMap
     a, b = _num(q1), _num(q2)
     if a is None or b is None:

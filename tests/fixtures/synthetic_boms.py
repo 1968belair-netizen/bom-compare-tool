@@ -256,7 +256,7 @@ EXPECTED_PACKAGING = {"70000190": "Missing in SAP", "70000192": "Missing in SAP"
 EXPECTED_STATUS = {
     "70000101": "Match", "70000121": "Match", "70000122": "Match", "70000123": "Match",
     "70000130": "Match", "70000180": "Match",
-    "70000140": "Converted match", "70000155": "Converted match",
+    "70000140": "Converted match", "70000155": "Match",  # GA = GAL (2026-12-16)
     "70000150": "Unit mismatch – review",
     "70000170": "Qty differs",
     # ended 2026-06-01; 70000196 starts that day on the same parent: case A (hand check 2026-12-04)
@@ -266,7 +266,7 @@ EXPECTED_STATUS = {
     "70000196": "Replacement not in SAP (SAP uses the old part)",
     # packaging (70000190 box, 70000192 shipping label) is on 'Packaging (separate review)': EXPECTED_PACKAGING
     # jacob 2026-12-03 review: SAP has 70000162, the replacement named in 70000161's description (GA vs GAL)
-    "70000161": "Converted match",
+    "70000161": "Match",
     "70000185": "SAP uses a part obsolete in Macola", "70000186": "Replacement not in SAP (SAP uses the old part)",
     "70000210": "In SAP only as an empty phantom",  # joined with SAP's empty phantom 70800600 'Name plate'
     "70000102": "Missing in Macola", "70000107": "Missing in Macola", "70000110": "Missing in Macola",
