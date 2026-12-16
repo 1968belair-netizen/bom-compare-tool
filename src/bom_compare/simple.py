@@ -66,7 +66,8 @@ from openpyxl.utils import get_column_letter
 from . import __version__, order_issues, parttypes
 from .categories import PACKAGING, categorize
 from .compare import CONVERTED_MATCH, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS
-from .normalize import match_key
+from .normalize import match_key, normalize_unit
+from .units import DEFAULT_UNIT_MAP_ROWS, DEFAULT_TOLERANCE
 
 SHEET = "Side by side"
 SUMMARY = "Summary"
@@ -442,6 +443,36 @@ def _rule_headers(rows: list) -> list:
 
 # ---------------------------------------------------------------- rule 3: paint
 
+def _liters(qty: float, unit) -> float | None:
+    """Quantity in liters through the Unit map (GA / GAL -> L, jacob 2026-12-07); None for any other unit.
+    KG is never converted."""
+    u = normalize_unit(unit)
+    if u == "L":
+        return float(qty)
+    for frm, to, factor, *_ in DEFAULT_UNIT_MAP_ROWS:
+        if frm == u and to == "L":
+            return float(qty) * factor
+    return None
+
+
+def _paint_amounts(m, s_, phantom) -> str:
+    """Both original paint quantities with the liter conversion, and why they may still differ."""
+    ml, sl = _liters(m["qty_extended"], m["unit"]), _liters(s_["qty_extended"], s_["unit"])
+    mtxt = f"Macola {m['qty_extended']:g} {m['unit']}" + (f" (= {ml:.3g} L)" if ml is not None else "")
+    stxt = f"SAP {s_['qty_extended']:g} {s_['unit']}" + (f" (= {sl:.3g} L)" if sl is not None else "")
+    if ml is None or sl is None:
+        return (f"{mtxt}; {stxt}. The units cannot be converted to liters, so the amount is not compared "
+                "(KG is never converted).")
+    if abs(ml - sl) <= DEFAULT_TOLERANCE * max(ml, sl):
+        return f"{mtxt}; {stxt}. Same amount after converting both to liters (Unit map)."
+    why = ""
+    if normalize_unit(phantom["unit"]) == "KG":
+        why = (f" SAP's paint sits under a phantom counted by weight ({phantom['qty_extended']:g} KG), so its "
+               "amount is not on the same basis as Macola's (KG is never converted).")
+    return (f"{mtxt}; {stxt}. Both converted to liters with the Unit map; the amounts differ.{why} "
+            "Acceptable here; check the paint amount by hand if it matters.")
+
+
 def _rule_paint(rows: list) -> list:
     drums = [r for r in rows if r.m is not None and r.s is None and not r.is_group()
              and _PAINT_DRUM.search(_desc(r.m)) and ("50 GA" in _desc(r.m) or _PAINT.search(_desc(r.m)))]
@@ -457,15 +488,11 @@ def _rule_paint(rows: list) -> list:
                        and int(r.m["line_id"]) == _parent(drum.m)), None)
         kids = _children(rows, top, "SAP")
         free = next((k for k in kids if k.m is None and not k.is_group()), None)
-        units = f"Macola {drum.m['qty_extended']:g} {drum.m['unit']}"
         if free is not None:
             _merge(rows, free, drum)
-            units += f", SAP {free.s['qty_extended']:g} {free.s['unit']}"
             free.result = EXPLAINED
             free.reason = (f"Paint: Macola's 50 GA drum part is matched to SAP Top Coat phantom {num}. "
-                           f"Quantity not compared: different units or basis ({units}); SAP may count "
-                           "paint by drum or by weight (KG is never converted). Check the paint amount by hand "
-                           "if it matters.")
+                           + _paint_amounts(free.m, free.s, top.s))
         else:
             _place_under(rows, top, drum, "SAP")
             drum.result = EXPLAINED
