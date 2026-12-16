@@ -75,3 +75,27 @@ def test_inactive_new_and_raw_numbers_unaffected(table):
 def test_without_a_sap_part_on_the_new_number_nothing_turns_green(table):
     assert _row(table, "315300-01-X")["Result"] == simple.DIFFERENT
     assert _row(table, "315300-01")["Result"] != simple.EXPLAINED
+
+
+# ---------------------------------------------------------------- SAP-only line placed under its own parent
+
+def _line(lid, parent, level, num):
+    return pd.Series({"line_id": lid, "parent_line_id": parent, "level": level, "part_original": num,
+                      "has_children": 0, "description": "x"})
+
+
+def test_sap_only_line_is_moved_under_its_own_parent_group():
+    # real case (jacob 2026-12-16): SAP-only 'pipe cap' (parent: shut-off valve group B) was displayed in the
+    # middle of shaft seal group A because of its SAP line order
+    a, b = _line(1, None, 1, "A"), _line(2, None, 1, "B")
+    a_kid, b_kid = _line(3, 1, 2, "AK"), _line(4, 2, 2, "BK")
+    cap = _line(9, 2, 2, "CAP")
+    rows = [simple.Row(m=a, s=_line(11, None, 1, "A")), simple.Row(s=cap),
+            simple.Row(m=a_kid, s=_line(13, 11, 2, "AK")),
+            simple.Row(m=b, s=_line(12, None, 1, "B")), simple.Row(m=b_kid, s=_line(14, 12, 2, "BK"))]
+    rows[1].s = _line(19, 12, 2, "CAP")  # SAP parent = B (line 12)
+    out = simple._rule_place_sap_only(rows)
+    names = [simple._given(r.line) for r in out]
+    assert names == ["A", "AK", "B", "BK", "CAP"]
+    # a line already inside its parent's block stays where it is
+    assert simple._rule_place_sap_only(list(out)) == out

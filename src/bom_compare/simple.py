@@ -826,6 +826,47 @@ def _rule_machining_raw(rows: list) -> list:
     return rows
 
 
+# ---------------------------------------------------------------- placement: a SAP-only line sits under its parent
+
+def _rule_place_sap_only(rows: list) -> list:
+    """A SAP-only line goes directly under its own SAP parent's row (jacob 2026-12-16: 'never orphan a child'),
+    not wherever the SAP line order dropped it (it may be next to the children of another group). Moved to
+    just after the last row that belongs to that parent; rows already inside the parent's block stay."""
+    m_par = {int(r.m["line_id"]): _parent(r.m) for r in rows if r.m is not None}
+    s_par = {int(r.s["line_id"]): _parent(r.s) for r in rows if r.s is not None}
+    s_row = {int(r.s["line_id"]): r for r in rows if r.s is not None}
+
+    def inside(r: Row, parent: Row) -> bool:
+        for line, par, pid in ((r.m, m_par, parent.m), (r.s, s_par, parent.s)):
+            if line is None or pid is None:
+                continue
+            cur, seen = par.get(int(line["line_id"])), set()
+            while cur is not None and cur not in seen:
+                if cur == int(pid["line_id"]):
+                    return True
+                seen.add(cur)
+                cur = par.get(cur)
+        return False
+
+    for r in [x for x in rows if x.s is not None and x.m is None and not x.title]:
+        pid = _parent(r.s)
+        parent = s_row.get(pid) if pid is not None else None
+        if parent is None or parent is r or r not in rows:
+            continue
+        pi, ri = rows.index(parent), rows.index(r)
+        if pi < ri and all(inside(x, parent) for x in rows[pi + 1:ri]):
+            continue  # already in its parent's block
+        rows.remove(r)
+        pi = rows.index(parent)
+        end = pi
+        for i in range(pi + 1, len(rows)):
+            if not inside(rows[i], parent):
+                break
+            end = i
+        rows.insert(end + 1, r)
+    return rows
+
+
 # ---------------------------------------------------------------- rule 6: parts in several places
 
 def _host(rows: list, r: Row):
@@ -1147,6 +1188,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     apart = {frozenset((r.key("Macola"), r.key("SAP"))) for r in rows if r.superseded}
     rows = _rule_totals(rows, [(o, n) for o, n in links if frozenset((o, n)) not in apart])
     rows = _rule_qty_words(rows)
+    rows = _rule_place_sap_only(rows)
     rows = _rule_reman(rows)
     for _, r in m_lines[m_lines["line_id"].astype(int).isin(inactive)].iterrows():
         rows.append(Row(m=r, result=NOT_USED, reason=INACTIVE_REASON))
