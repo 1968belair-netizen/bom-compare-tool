@@ -130,3 +130,34 @@ def test_macola_quantity_zero_is_not_used_and_not_in_totals(table):
                        reason="x")]
     out = simple._rule_zero_qty(rows)
     assert out[0].result == simple.NOT_USED and "quantity is 0" in out[0].reason
+
+
+# ---------------------------------------------------------------- inactive replacement chain (jacob 2026-12-16)
+
+def _washer_table(sap_qty="2"):
+    tree = [
+        (1, "318054-08", "GRP,C/PTS,SIM", "", 1, "EA", _G),
+        (2, "382201-03", "WSHR,SPRG,A6,DIN 127 RPLCD BY 382150-01", "", 2, "EA", _OFF),
+        (2, "382150-01", "WSHR,S,LOCK,6,FST REPLACES 382201-03", "", 2, "EA", _OFF),
+        (2, "790800-01", "SCR,HEX", "", 1, "EA", {}),
+    ]
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=tree), model=MODEL)
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    rows = [("31805408", "Housing parts", "1", "PC", "X"), ("38215001", "Lock washer S 6 FST", sap_qty, "PC", ""),
+            ("79080001", "Screw", "1", "PC", "")]
+    s = load_sap_rawdata(pd.DataFrame([[f"{(i + 1) * 10:04d}", *r[:4], "L", r[4]] for i, r in enumerate(rows)],
+                                      columns=cols), source_name="BOM_6010_100099918_20261216.xlsx")
+    return simple.build(run_comparison(m, s), m, s)
+
+
+def test_sap_on_new_number_while_macola_chain_is_inactive_is_green():
+    t = _washer_table()
+    r = _row(t, sap="38215001")
+    assert r["Result"] == simple.EXPLAINED and "replaces 382201-03" in r["Reason"] and "SAP is correct" in r["Reason"]
+    for n in ("382201-03", "382150-01"):
+        assert _row(t, n)["Result"] == simple.NOT_USED
+
+
+def test_inactive_replacement_with_different_quantity_stays_check():
+    assert _row(_washer_table("5"), sap="38215001")["Result"] != simple.EXPLAINED
