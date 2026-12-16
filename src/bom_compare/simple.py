@@ -384,6 +384,41 @@ def _rule_use_up_stock(rows: list, macola_all: pd.DataFrame) -> list:
     return rows
 
 
+def _rule_inactive_replacement(rows: list, macola_all: pd.DataFrame) -> list:
+    """SAP uses a number that Macola still lists, but inactive, and whose description says it REPLACES an older
+    number that Macola lists too (jacob 2026-12-16: lock washer 38215001 / 382150-01 replaces 382201-03). SAP is on
+    the newer number; Macola's whole chain is inactive/obsolete. Green when the Macola line sat in the same
+    place (parent paired with SAP's parent) with the same quantity; otherwise it stays orange Check."""
+    by_key: dict = {}
+    for _, m in macola_all.iterrows():
+        by_key.setdefault(match_key(_given(m)), []).append(m)
+    s_row = {int(r.s["line_id"]): r for r in rows if r.s is not None}
+    m_row = {int(r.m["line_id"]): r for r in rows if r.m is not None}
+    for r in rows:
+        if r.s is None or r.m is not None or r.result != CHECK or r.is_group():
+            continue
+        if r.status not in (findings.SAP_DROPPED, findings.SAP_OBSOLETE):
+            continue
+        sparent = s_row.get(_parent(r.s)) if _parent(r.s) is not None else None
+        for m in by_key.get(r.key("SAP"), []):
+            if not bool(m["is_inactive"]) or abs(_qty(m) - _qty(r.s)) > 1e-9:
+                continue
+            old = [o for o in parttypes.obsolete_note(m["description"]).replaces
+                   if any(k in by_key for k in parttypes.replacement_keys(o))]
+            if not old:
+                continue
+            mp = m_row.get(_parent(m)) if _parent(m) is not None else None
+            if sparent is None or mp is None or mp is not sparent:
+                continue
+            r.result = EXPLAINED
+            r.reason = (f"Number change: Macola's description of {_given(m)} says it replaces {old[0]}, and Macola "
+                        f"has both numbers marked inactive (obsolete). SAP already uses the newer number "
+                        f"{_given(r.s)}. SAP is correct. Acceptable.")
+            r.notes = []
+            break
+    return rows
+
+
 def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
     for old, new, source in _replacements(macola_all):
         old_keys = parttypes.replacement_keys(old)
@@ -1219,6 +1254,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_split_incompatible(rows, run.vocab, links)
     rows = _rule_use_up_stock(rows, m_lines)
     rows = _rule_obsolete(rows, m_lines)
+    rows = _rule_inactive_replacement(rows, m_lines)
     rows = _rule_repair(rows, reps)
     rows = _rule_motor(rows)
     rows = _rule_headers(rows)
