@@ -867,6 +867,49 @@ def _rule_place_sap_only(rows: list) -> list:
     return rows
 
 
+# ---------------------------------------------------------------- guards: bad pairings, quantity 0
+
+def _rule_split_incompatible(rows: list, vocab, links: list) -> list:
+    """A Macola line and a SAP line with different numbers are never one row when both part types are known and
+    differ (jacob 2026-12-16: a ground cable was paired with a paint phantom). They are shown as two rows.
+    A replacement named in a Macola description keeps its pairing."""
+    fam = _Families(links)
+    out = []
+    for r in rows:
+        out.append(r)
+        if r.m is None or r.s is None or r.key("Macola") == r.key("SAP") or r.title:
+            continue
+        if fam.find(r.key("Macola")) == fam.find(r.key("SAP")):
+            continue
+        tm, ts = vocab.part_type(str(r.m["description"] or "")), vocab.part_type(str(r.s["description"] or ""))
+        if not tm or not ts or tm == ts:
+            continue
+        sap_row = Row(s=r.s)
+        r.s = None
+        r.result, r.reason, r.status, r.notes = (GROUP if r.is_group() else DIFFERENT), "", "", []
+        if not r.is_group():
+            r.reason = ONLY_MACOLA
+        sap_row.result = GROUP if sap_row.is_group() or bool(sap_row.s["is_phantom"]) else DIFFERENT
+        sap_row.reason = "" if sap_row.result == GROUP else ONLY_SAP
+        out.append(sap_row)
+    rows[:] = out
+    return rows
+
+
+ZERO_QTY_REASON = "Macola quantity is 0, so this part is not used in Macola. SAP does not need it. Acceptable."
+
+
+def _rule_zero_qty(rows: list) -> list:
+    """A Macola line with quantity 0 is not used (jacob 2026-12-16): grey, plain note, and left out of the
+    totals. Groups (lines with parts under them) and lines paired with a SAP line are left alone."""
+    for r in rows:
+        if r.m is None or r.s is not None or r.is_group() or r.result == NOT_USED:
+            continue
+        if abs(_qty(r.m)) <= 1e-12:
+            r.result, r.reason, r.notes = NOT_USED, ZERO_QTY_REASON, []
+    return rows
+
+
 # ---------------------------------------------------------------- rule 6: parts in several places
 
 def _host(rows: list, r: Row):
@@ -1173,6 +1216,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     pkg_keys = {match_key(p) for p in run.packaging.get("Part", [])} if not run.packaging.empty else set()
     reps = _replacement_links(m_lines)
     links = [(o, n) for o, n, *_ in reps]
+    rows = _rule_split_incompatible(rows, run.vocab, links)
     rows = _rule_use_up_stock(rows, m_lines)
     rows = _rule_obsolete(rows, m_lines)
     rows = _rule_repair(rows, reps)
@@ -1184,6 +1228,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_machining_raw(rows)
     rows = _rule_inside_sap_part(rows)
     rows = _rule_placeholder(rows)
+    rows = _rule_zero_qty(rows)
     # a part SAP still has on its superseded number is NOT the same part for the totals
     apart = {frozenset((r.key("Macola"), r.key("SAP"))) for r in rows if r.superseded}
     rows = _rule_totals(rows, [(o, n) for o, n in links if frozenset((o, n)) not in apart])
