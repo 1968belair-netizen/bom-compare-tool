@@ -163,6 +163,7 @@ class Row:
     reason: str = ""
     status: str = ""  # the detailed status it came from
     notes: list = field(default_factory=list)
+    use_up: bool = False  # Macola group on its old number (use up stock), SAP on the new number as one part
     superseded: bool = False  # SAP uses the old number, Macola the replacement: Check, totals kept apart
     in_sap_part: bool = False  # Macola line inside a part SAP lists as one part: left out of the totals
     title: str = ""  # a header row with no line (the Reman block)
@@ -350,6 +351,37 @@ def _number_change(source: str, old: str, new: str) -> str:
     if source == old:
         return f"Number change: Macola's description of {old} says replaced by {new}."
     return f"Number change: Macola's description of {new} says it replaces {old}."
+
+
+def _rule_use_up_stock(rows: list, macola_all: pd.DataFrame) -> list:
+    """Macola still uses an old number (a group: it holds its machining / raw casting lines) whose description
+    says 'RPLCD BY x'; x is typically inactive in Macola and SAP already buys x as one part. Pair them: green
+    (jacob 2026-12-16). Rule 5 then explains the lines under the old number."""
+    for old, new, source in _replacements(macola_all):
+        if source != old:
+            continue
+        old_keys, new_keys = parttypes.replacement_keys(old), parttypes.replacement_keys(new)
+        m_row = next((r for r in rows if r.m is not None and r.s is None and r.is_group()
+                      and r.key("Macola") in old_keys and _given(r.m) == old), None)
+        if m_row is None:
+            continue
+        s_row = next((r for r in rows if r.s is not None and r.m is None and not r.is_group()
+                      and r.key("SAP") in new_keys), None)
+        if s_row is None:
+            continue
+        old_given, new_sap = _given(m_row.m), _given(s_row.s)
+        _merge(rows, m_row, s_row)
+        m_row.use_up = True
+        if abs(_qty(m_row.m) - _qty(m_row.s)) > 1e-9:
+            m_row.result = DIFFERENT
+            m_row.reason = (f"Number change: Macola still uses the old number {old_given} (use up stock); SAP "
+                            f"already uses {new}. Quantities differ.")
+        else:
+            m_row.result = EXPLAINED
+            m_row.reason = (f"Number change: Macola still uses the old number {old_given} (use up stock); SAP "
+                            f"already uses {new}. SAP is correct; Macola is out of date. Acceptable.")
+        m_row.notes = []
+    return rows
 
 
 def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
@@ -783,8 +815,9 @@ def _rule_machining_raw(rows: list) -> list:
         if r.m is None or r.s is not None or r.result not in (CHECK, DIFFERENT) or _parent(r.m) is None:
             continue  # only a Macola-only line still open
         host = by_mline.get(_parent(r.m))
-        if host is None or host.s is None or bool(host.s["has_children"]) or host.key("Macola") != host.key("SAP"):
-            continue  # parent must be one SAP part, paired by the same number
+        if host is None or host.s is None or bool(host.s["has_children"]) \
+                or (host.key("Macola") != host.key("SAP") and not host.use_up):
+            continue  # parent must be one SAP part, paired by the same number (or the use-up-stock number change)
         why = _manufacturing_step(_given(host.m), _given(r.m), str(r.m["description"] or ""))
         if why:
             r.result = EXPLAINED
@@ -1099,6 +1132,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     pkg_keys = {match_key(p) for p in run.packaging.get("Part", [])} if not run.packaging.empty else set()
     reps = _replacement_links(m_lines)
     links = [(o, n) for o, n, *_ in reps]
+    rows = _rule_use_up_stock(rows, m_lines)
     rows = _rule_obsolete(rows, m_lines)
     rows = _rule_repair(rows, reps)
     rows = _rule_motor(rows)
