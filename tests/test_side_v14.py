@@ -39,7 +39,11 @@ def test_2_placeholder_and_obsolete_lines_are_explained(table):
         assert r["SAP number"] == "" and r["Result"] == simple.EXPLAINED
         assert r["Reason"] == simple.PLACEHOLDER_REASON and r["Reason"].endswith("Acceptable.")
     # an obsolete line that names its replacement is not just obsolete: the new number is missing in SAP
-    assert _row(table, "778067-01")["Result"] == simple.DIFFERENT
+    # row 29 (jacob 2026-12-16): orange Check, one sentence, shared lead with row 28
+    r = _row(table, "778067-01")
+    assert r["Result"] == simple.CHECK
+    assert r["Reason"] == ("Obsolete number: Macola still uses 778067-01, but its description says it was replaced "
+                           "by 778067-02; SAP has neither number. Confirm which part to use.")
 
 
 def test_3_reman_lines_grouped_at_the_end_under_one_check_row(table):

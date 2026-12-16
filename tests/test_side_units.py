@@ -35,3 +35,41 @@ def test_kg_vs_gal_same_number_is_not_a_match():
 
 def test_same_units_same_number_still_match():
     assert _row(_table("EA", "PC"))["Result"] == simple.SAME
+
+
+# ---------------------------------------------------------------- 2026-12-16: unit map defaults, rows 28 / 35
+
+def test_ga_vs_gal_is_a_plain_match_without_a_conversion_note():
+    r = _row(_table("GA", "GAL"))
+    assert r["Result"] == simple.SAME and "Converted" not in r["Reason"]
+
+
+def test_litres_are_not_converted_by_default(monkeypatch):
+    from bom_compare import units
+    monkeypatch.setattr(units, "DEFAULT_UNIT_MAP_ROWS",
+                        [r for r in units.DEFAULT_UNIT_MAP_ROWS if r[4] != "test only"])
+    r = _row(_table("GA", "L"))
+    assert r["Result"] == simple.DIFFERENT and "No allowed conversion between L and GA." in r["Reason"]
+
+
+def test_sap_only_empty_phantom_is_red_and_names_the_phantom():
+    tree = [(1, "700123-01", "PART,TEST", "", 1, "EA", {})]
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    sap = pd.DataFrame([["0010", "70012301", "Part test", "1", "PC", "L", ""],
+                        ["0020", "70099901", "Empty group", "1", "PC", "L", "X"]], columns=cols)
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=tree), model=MODEL)
+    s = load_sap_rawdata(sap, source_name="BOM_6010_100099915_20261216.xlsx")
+    t = simple.build(run_comparison(m, s), m, s)
+    r = t[t["SAP number"] == "70099901"].iloc[0]
+    assert r["Result"] == simple.DIFFERENT
+    assert "SAP phantom 70099901 has no parts under it in the export, so SAP issues nothing for it." in r["Reason"]
+
+
+def test_sap_uses_obsolete_part_is_orange_with_the_shared_lead():
+    m = load_macola_frame(syn.macola_query_result(), model=syn.MACOLA_MODEL)
+    s = load_sap_rawdata(syn.sap_rawdata(), source_name=syn.SAP_FILE_NAME)
+    t = simple.build(run_comparison(m, s), m, s)
+    hits = t[t["Reason"].str.contains("SAP uses a part that Macola has marked obsolete")]
+    assert len(hits) and (hits["Result"] == simple.CHECK).all()
+    assert hits["Reason"].str.contains(r"^(?:.*)Obsolete number: SAP uses a part", regex=True).all()

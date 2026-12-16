@@ -76,12 +76,13 @@ def test_assembly_row_itself_is_still_compared(table):
 
 
 @pytest.mark.parametrize("child", ["793431-01", "793432-01"])
-def test_contents_of_phantom_without_contents_stay_check(table, child):
+def test_contents_of_empty_phantom_are_red_with_the_shared_wording(table, child):
+    # row 23 (jacob 2026-12-16): same colour and wording as a SAP-only empty phantom (row 35)
     row = _row(table, child)
-    assert row["Result"] in (simple.CHECK, simple.DIFFERENT)
-    assert row["Result"] == simple.CHECK
-    assert row["Reason"] == simple.EMPTY_PHANTOM_WHY.format(mac="793430-06", sap="79343006")
-    assert "SAP will not issue this part to production" in row["Reason"]
+    assert row["Result"] == simple.DIFFERENT
+    assert row["Reason"] == simple.EMPTY_PHANTOM_WHY.format(mac="793430-06", sap="79343006", part=child)
+    assert row["Reason"].startswith("SAP phantom 79343006 has no parts under it in the export, so SAP issues nothing for it.")
+    assert f"Affected Macola part: {child}" in row["Reason"]
 
 
 def test_lines_outside_the_assembly_are_unaffected(table):
