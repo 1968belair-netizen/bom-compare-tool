@@ -1159,6 +1159,30 @@ def _rule_inside_sap_part(rows: list) -> list:
 
 # ---------------------------------------------------------------- rule 8: Macola placeholders / obsolete lines
 
+def _rule_own_phantom(rows: list) -> list:
+    """A SAP-only line that sits alone under a SAP phantom with the same description, while the same part is
+    already paired with a Macola line elsewhere (jacob 2026-12-16: the SE-B control modules have a dedicated SAP
+    phantom, 30809416, that wraps the module). SAP wraps the module in its own phantom; same module, green, and
+    left out of the part's totals."""
+    s_row = {int(r.s["line_id"]): r for r in rows if r.s is not None}
+    paired_keys = {r.key("SAP") for r in rows if r.m is not None and r.s is not None}
+    for r in rows:
+        if r.s is None or r.m is not None or r.is_group() or r.result not in (CHECK, DIFFERENT):
+            continue
+        pid = _parent(r.s)
+        ph = s_row.get(pid) if pid is not None else None
+        if ph is None or ph.m is not None or not (bool(ph.s["is_phantom"]) or ph.is_group()):
+            continue
+        if r.key("SAP") not in paired_keys or similarity(_desc(r.s), _desc(ph.s)) < DESC_MATCH_MIN:
+            continue
+        r.result = EXPLAINED
+        r.in_sap_part = True
+        r.reason = (f"SAP wraps this module in its own phantom {_given(ph.s)} (same description); the same module "
+                    f"{_given(r.s)} is also on the Macola BOM at another row. Acceptable.")
+        r.notes = []
+    return rows
+
+
 def _rule_placeholder(rows: list) -> list:
     """A Macola-only line that is a placeholder ('EMPTY PHANTOM', 'NO SELECTION') or marked obsolete at the
     start of its description (OBSOLETE / OBS, no replacement named) is explained: not needed in SAP."""
@@ -1263,6 +1287,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_same_description(rows, run.vocab, pkg_keys, links)
     rows = _rule_machining_raw(rows)
     rows = _rule_inside_sap_part(rows)
+    rows = _rule_own_phantom(rows)
     rows = _rule_placeholder(rows)
     rows = _rule_zero_qty(rows)
     # a part SAP still has on its superseded number is NOT the same part for the totals
