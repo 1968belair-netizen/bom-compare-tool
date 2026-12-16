@@ -65,7 +65,7 @@ from openpyxl.utils import get_column_letter
 
 from . import __version__, order_issues, parttypes
 from .categories import PACKAGING, categorize
-from .compare import CONVERTED_MATCH, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS
+from .compare import CONVERTED_MATCH, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS, UNIT_MISMATCH
 from .normalize import match_key, normalize_unit
 from .units import DEFAULT_TOLERANCE
 
@@ -825,8 +825,9 @@ def _rule_totals(rows: list, links: list) -> list:
             r = idx and rows[idx[0]]
             # the detailed comparison judges the part's total over all places; with the lines inside an assembly
             # SAP issues as one part left out, a single row with the same part and quantity is a match
+            # units that cannot be compared (e.g. KG vs GAL) are never a match, whatever the numbers say
             if r and r.m is not None and r.s is not None and r.result == DIFFERENT and not r.superseded \
-                    and r.key("Macola") == r.key("SAP") and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
+                    and r.status != UNIT_MISMATCH and r.key("Macola") == r.key("SAP") and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
                 r.result, r.reason, r.status = SAME, "", ""
             continue
         keys = {k for i in idx for k in (rows[i].key("Macola"), rows[i].key("SAP")) if k and fam.find(k) == root}
