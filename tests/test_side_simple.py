@@ -144,7 +144,7 @@ def test_empty_paint_phantoms_hollowed_and_paint_units_explained(table):
     for n in ("39809349", "39809350"):
         assert _row(table, sap=n)["Result"] == simple.NOT_USED
     drum = _row(table, "791254-55", "59000696")
-    assert "Macola 0.085 GA (= 0.322 L)" in drum["Reason"] and "KG is never converted" in drum["Reason"]
+    assert "Possible costing issue" in drum["Reason"] and "KG is never converted" in drum["Reason"]
 
 
 @pytest.mark.parametrize("macola,parent,pattern", [
@@ -210,15 +210,13 @@ def test_machining_raw_rule_with_layer2_kit_detection():
         assert row["Result"] == simple.EXPLAINED and row["Reason"].startswith(simple.ASSEMBLED_TAG), num
 
 
-def test_paint_amounts_in_liters_with_both_original_quantities():
+def test_paint_amounts_no_conversion_and_costing_flag():
     import pandas as pd
     mk = lambda q, u: pd.Series({"qty_extended": q, "unit": u})
-    kg_phantom = mk(0.295, "KG")
-    # real 4PE-12 case: 0.085 GA vs 1 GAL under a 0.295 KG phantom -> converted, differ, basis explained
-    t = simple._paint_amounts(mk(0.085, "GA"), mk(1, "GAL"), kg_phantom)
-    assert t.startswith("Macola 0.085 GA (= 0.322 L); SAP 1 GAL (= 3.79 L).") and "the amounts differ" in t
-    assert "counted by weight (0.295 KG)" in t and "KG is never converted" in t
-    # same amount after conversion
-    assert "Same amount after converting both to liters" in simple._paint_amounts(mk(1, "GA"), mk(3.785, "L"), kg_phantom)
-    # KG is never converted
-    assert "cannot be converted to liters" in simple._paint_amounts(mk(0.085, "GA"), mk(0.3, "KG"), kg_phantom)
+    kg = mk(0.295, "KG")
+    t = simple._paint_amounts(mk(0.085, "GA"), mk(1, "GAL"), kg)
+    assert t.startswith("Macola 0.085 GA; SAP 1 GAL. The amounts differ (SAP 11.8x Macola).")
+    assert "Possible costing issue" in t and "(0.295 KG)" in t and "QR3" in t and " L" not in t
+    assert simple._paint_amounts(mk(1, "GA"), mk(1, "GAL"), kg).endswith("Same amount.")
+    kgline = simple._paint_amounts(mk(0.085, "GA"), mk(0.3, "KG"), kg)
+    assert "not compared (KG is never converted)" in kgline and "Possible costing issue" in kgline

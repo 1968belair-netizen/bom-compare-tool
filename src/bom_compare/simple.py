@@ -67,7 +67,7 @@ from . import __version__, order_issues, parttypes
 from .categories import PACKAGING, categorize
 from .compare import CONVERTED_MATCH, MATCH, MISSING_IN_MACOLA, MISSING_IN_SAP, QTY_DIFFERS
 from .normalize import match_key, normalize_unit
-from .units import DEFAULT_UNIT_MAP_ROWS, DEFAULT_TOLERANCE
+from .units import DEFAULT_TOLERANCE
 
 SHEET = "Side by side"
 SUMMARY = "Summary"
@@ -443,34 +443,26 @@ def _rule_headers(rows: list) -> list:
 
 # ---------------------------------------------------------------- rule 3: paint
 
-def _liters(qty: float, unit) -> float | None:
-    """Quantity in liters through the Unit map (GA / GAL -> L, jacob 2026-12-07); None for any other unit.
-    KG is never converted."""
-    u = normalize_unit(unit)
-    if u == "L":
-        return float(qty)
-    for frm, to, factor, *_ in DEFAULT_UNIT_MAP_ROWS:
-        if frm == u and to == "L":
-            return float(qty) * factor
-    return None
-
-
 def _paint_amounts(m, s_, phantom) -> str:
-    """Both original paint quantities with the liter conversion, and why they may still differ."""
-    ml, sl = _liters(m["qty_extended"], m["unit"]), _liters(s_["qty_extended"], s_["unit"])
-    mtxt = f"Macola {m['qty_extended']:g} {m['unit']}" + (f" (= {ml:.3g} L)" if ml is not None else "")
-    stxt = f"SAP {s_['qty_extended']:g} {s_['unit']}" + (f" (= {sl:.3g} L)" if sl is not None else "")
-    if ml is None or sl is None:
-        return (f"{mtxt}; {stxt}. The units cannot be converted to liters, so the amount is not compared "
-                "(KG is never converted).")
-    if abs(ml - sl) <= DEFAULT_TOLERANCE * max(ml, sl):
-        return f"{mtxt}; {stxt}. Same amount after converting both to liters (Unit map)."
-    why = ""
+    """Paint drum note (jacob 2026-12-16): both original quantities, no unit conversion. Macola GA and SAP GAL
+    are the same gallon (Unit map GA = GAL); any other unit pair (KG is never converted) is not compared.
+    A difference stays light green but is flagged as a possible costing issue."""
+    mu, su = normalize_unit(m["unit"]), normalize_unit(s_["unit"])
+    mq, sq = float(m["qty_extended"]), float(s_["qty_extended"])
+    head = f"Macola {mq:g} {m['unit']}; SAP {sq:g} {s_['unit']}."
+    if {mu, su} - {"GA", "GAL"}:
+        return (f"{head} The units differ, so the amount is not compared (KG is never converted). "
+                "Possible costing issue: check the paint amount by hand.")
+    if mq > 0 and sq > 0 and abs(mq - sq) <= DEFAULT_TOLERANCE * max(mq, sq):
+        return f"{head} Same amount."
+    ratio = f" (SAP {sq / mq:.1f}x Macola)" if sq > mq else f" (Macola {mq / sq:.1f}x SAP)"
+    basis = ""
     if normalize_unit(phantom["unit"]) == "KG":
-        why = (f" SAP's paint sits under a phantom counted by weight ({phantom['qty_extended']:g} KG), so its "
-               "amount is not on the same basis as Macola's (KG is never converted).")
-    return (f"{mtxt}; {stxt}. Both converted to liters with the Unit map; the amounts differ.{why} "
-            "Acceptable here; check the paint amount by hand if it matters.")
+        basis = (f" SAP's line sits under a phantom counted in KG ({phantom['qty_extended']:g} KG), so the SAP "
+                 "figure on the production order is per phantom unit, not the amount used per compressor.")
+    return (f"{head} The amounts differ{ratio}.{basis} Possible costing issue: the paint amount may be wrong in "
+            "SAP. Confirm with a paint person; if so, fix the drum line under the Top Coat phantom on the master "
+            "BOM and test in QR3. Not red because the paint is the right part.")
 
 
 def _rule_paint(rows: list) -> list:
