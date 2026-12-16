@@ -1,8 +1,10 @@
-"""Rule 11 (jacob 2026-12-14): Macola lines inside an assembly that SAP may deliver to production assembled
-stay Check with a possible explanation in the note.
+"""Rule 11 (jacob 2026-12-16, reverses PR 56): a SAP production-order BOM breaks down only phantoms; an
+assembly is issued to production as ONE part. Macola lines inside an assembly that SAP lists as one
+(non-phantom) part are light green Explained with a note saying why.
 
-Mirrors the real 6GE-34 finding (Macola 302238-40 piston/rod assembly, SAP 30223840 one part) with FAKE
-numbers (79xxxx) and invented descriptions. Synthetic data only.
+Mirrors the real 6GE-34 finding (Macola 302238-40 piston/rod assembly, SAP 30223840 one part) and the
+real shut-off valve group (308000-87 / 30800087, gaskets 372301-03 and 372303-02 also inside kit
+372822-05) with FAKE numbers (79xxxx) and invented descriptions. Synthetic data only.
 """
 
 import pandas as pd
@@ -58,27 +60,28 @@ def _row(t, macola="", sap=""):
 
 
 @pytest.mark.parametrize("child", ["793233-96", "782141-01", "793115-10"])
-def test_children_of_non_phantom_assembly_stay_check_with_possible_explanation(table, child):
+def test_children_of_non_phantom_assembly_are_explained(table, child):
     row = _row(table, child)
-    assert row["SAP number"] == "" and row["Result"] == simple.CHECK
-    assert row["Reason"] == ("Inside SAP 79323840 (Macola 793238-40); the SAP export lists it as one part, not its "
-                             "contents. Possible explanation (SAP line is a non-phantom single part): SAP may "
-                             "deliver assembly 79323840 to production already assembled (listed as one part), so "
-                             "its components are not in the SAP production BOM. Confirm.")
+    assert row["SAP number"] == "" and row["Result"] == simple.EXPLAINED
+    assert row["Reason"] == ("Part of assembly 793238-40 (SAP 79323840). SAP issues this assembly to production "
+                             "as one finished part (it is not a phantom), so its parts are not listed separately "
+                             "on the SAP production BOM. Only phantoms are broken down into their parts. "
+                             "Acceptable.")
     assert "total Macola" not in row["Reason"]  # left out of the per-part totals
 
 
 def test_assembly_row_itself_is_still_compared(table):
-    assert _row(table, "793238-40", "79323840")["Result"] == simple.GROUP
+    row = _row(table, "793238-40", "79323840")
+    assert row["Result"] == simple.GROUP and row["Reason"] == simple.ASSEMBLY_HEADER
 
 
 @pytest.mark.parametrize("child", ["793431-01", "793432-01"])
 def test_contents_of_phantom_without_contents_stay_check(table, child):
     row = _row(table, child)
     assert row["Result"] in (simple.CHECK, simple.DIFFERENT)
-    assert row["Reason"].startswith("Inside SAP 79343006 (Macola 793430-06); it is a SAP phantom with "
-                                    "no contents in the export, so this part is not issued.")
-    assert simple.ASSEMBLED_TAG not in row["Reason"]
+    assert row["Result"] == simple.CHECK
+    assert row["Reason"] == simple.EMPTY_PHANTOM_WHY.format(mac="793430-06", sap="79343006")
+    assert "SAP will not issue this part to production" in row["Reason"]
 
 
 def test_lines_outside_the_assembly_are_unaffected(table):
@@ -98,8 +101,64 @@ def test_delivered_assembled_needs_a_non_phantom_part_paired_by_number():
     assert not simple._delivered_assembled(simple.Row(m=other, s=s, result=simple.CHECK))
 
 
-def test_summary_counts_delivered_assembled(table, tmp_path):
+def test_summary_counts_assembly_parts_and_explains_words(table, tmp_path):
     assert simple.assembled_count(table) == 3
     ws = load_workbook(simple.write_workbook(table, tmp_path / "a.xlsx", model="SIM"))[simple.SUMMARY]
-    found = [r for r in ws.iter_rows(values_only=True) if r[0] == "Check: maybe delivered assembled"]
+    rows = list(ws.iter_rows(values_only=True))
+    found = [r for r in rows if r[0] == "Explained: assembly parts"]
     assert found and found[0][1] == 3
+    assert [r[0] for r in rows if r[0] in ("Phantom", "Assembly", "Master BOM")] == ["Master BOM", "Phantom",
+                                                                                      "Assembly"]
+
+
+# ------------------------------------------------ the shut-off valve group (jacob's screenshot, 2026-12-16)
+
+VALVE_TREE = [
+    (1, "798000-87", "GRP,VLV,SERV,CPLT,D54L,TNDM", "", 1, "EA", {"pur_or_mfg": "M", "prod_cat": "099"}),
+    (2, "792301-03", "GSKT,VLV,DN50,D76 X D61 X 1", "", 1, "EA", {}),
+    (2, "792301-02", "OBS-REPLACED BY 792301-03 GSKT,VLV", "", 1, "EA", {"activity_fg": "O"}),  # inactive
+    (2, "792303-02", "GSKT,SLDR BSHG,D54,D75XD61X2", "", 1, "EA", {}),
+    (2, "796712-02", "FLG,CNTR,DN50", "", 1, "EA", {}),
+    (1, "792822-05", "KIT,GSKT,SLDR BSHG,D54L", "", 1, "EA", _M),  # SAP: one part, not a phantom
+    (2, "792303-02", "GSKT,SLDR BSHG,D54,D75XD61X2", "", 1, "EA", {}),
+    (2, "792301-03", "GSKT,VLV,DN50,D76 X D61 X 1", "", 1, "EA", {}),
+]
+VALVE_SAP = [
+    ("79282205", "Kit gaskets solder bush", "1", "PC", ""),
+    ("79800087", "Shut off valve-VGA-PS35", "1", "PC", "X"),
+    ("79230103", "Gasket shut off valve DN 50", "1", "PC", ""),
+    ("79230302", "Gasket solder bush D54", "1", "PC", ""),
+    ("79671202", "Counter-flange DN 50", "1", "PC", ""),
+]
+
+
+@pytest.fixture(scope="module")
+def valve():
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=VALVE_TREE), model=MODEL)
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    s = load_sap_rawdata(pd.DataFrame([[f"{(i + 1) * 10:04d}", *r[:4], "L", r[4]] for i, r in enumerate(VALVE_SAP)],
+                                      columns=cols), source_name="BOM_6010_100099987_20261216.xlsx")
+    return simple.build(run_comparison(m, s), m, s)
+
+
+@pytest.mark.parametrize("mac,sap", [("792301-03", "79230103"), ("792303-02", "79230302")])
+def test_valve_gaskets_also_in_an_assembly_are_a_match_not_red(valve, mac, sap):
+    # was red 'Different' with only '1 more Macola line(s) inactive, not compared.': the part total counted
+    # the copies inside kit 792822-05, which SAP issues as one part
+    row = _row(valve, mac, sap)
+    assert row["Result"] == simple.SAME
+    assert row["Reason"] == ("Macola also has this part inside assembly 792822-05, which SAP issues as one part; "
+                             "not counted here (see that row).")
+    assert "inactive" not in row["Reason"]
+
+
+@pytest.mark.parametrize("mac", ["792301-03", "792303-02"])
+def test_valve_gaskets_inside_the_kit_are_explained(valve, mac):
+    row = _row(valve[valve["SAP number"] == ""], mac)
+    assert row["Result"] == simple.EXPLAINED and row["Reason"].startswith("Part of assembly 792822-05 (SAP 79282205).")
+    assert "Number change" not in row["Reason"] and "inactive" not in row["Reason"]
+
+
+def test_inactive_line_is_reference_only(valve):
+    assert _row(valve, "792301-02")["Reason"] == simple.INACTIVE_REASON

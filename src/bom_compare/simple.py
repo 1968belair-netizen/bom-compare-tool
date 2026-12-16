@@ -26,7 +26,7 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
    the description. Anything else inside a SAP single-part kit stays Check (rule 11 may add a note).
 6. A part in several places gets its totals on each row ('In 3 places: Macola 7, SAP 3'); the same note
    is not repeated on every row. Macola lines inside a part that SAP lists as ONE part (kit, packaging
-   group without contents in the export) are Check 'Inside SAP ...' and left out of the totals.
+   group without contents in the export) are left out of the totals and judged by rule 11.
 7. Same description, different numbers (labels, groups): a Macola-only and a SAP-only line whose
    descriptions are at least DESC_MATCH_MIN alike are proposed as one part (orange, confirm). A pair of
    groups keeps the SAP group's parts directly under the paired row.
@@ -36,11 +36,15 @@ Rules that turn red / orange rows into explained rows (light green, 92D050, jaco
    same factor the group header says it is likely a selection / configuration difference.
 10. SAP-only 'Reman ...' option groups are known (awaiting dependency changes on the master BOM): one
     orange header row at the end, the lines below it, folded in an Excel outline group.
-11. Possibly delivered assembled (jacob 2026-12-14, 302238-40 piston/rod assembly): Macola lines inside an
-    assembly that SAP lists as ONE part stay Check, but when that SAP line is a real (non-phantom: Phantom
-    item not X) single part with no contents in the export, paired by the same number (or an explained
-    replacement), the note adds 'Possible explanation: SAP may deliver assembly ... assembled ... Confirm.'
-    A SAP phantom without contents gets no such note (phantoms are exploded; its parts are not issued).
+11. Assemblies issued as one part (jacob 2026-12-16, reverses PR 56): a SAP production-order BOM breaks
+    down only phantoms; an assembly (non-phantom: Phantom item not X) is issued to production as ONE part
+    number, already assembled. So Macola lines inside an assembly that SAP lists as one part with no
+    contents, paired by the same number (or an explained replacement), are Explained (light green) with a
+    note saying why, and the other places of the same part are judged without them. A SAP phantom without
+    contents stays Check (its parts would be issued one by one, but there are none), and so does an
+    assembly paired by description only (not confirmed as the same assembly).
+12. Plain words (jacob / Miguel 2026-12-16, team new to SAP): notes from the detailed comparison are
+    rewritten or dropped by _PLAIN before they are shown; the Summary has a short 'Words used' list.
 Every row shows its parent on each BOM ('Macola parent', 'SAP parent'), so no line is an orphan.
 
 Raw numbers, descriptions and quantities are never changed. Every active Macola line, every inactive
@@ -78,13 +82,23 @@ RESULTS = [DIFFERENT, CHECK, EXPLAINED, SAME, GROUP, NOT_USED]
 FILL = {DIFFERENT: "FF6F6F", CHECK: "FFB347", EXPLAINED: "92D050", SAME: "C6EFCE", GROUP: "DCE6F1",
         NOT_USED: "D9D9D9"}
 MEANING = {
-    DIFFERENT: "Needs action: missing part or different quantity.",
-    CHECK: "A person should look (proposed match, packaging, unit or type difference).",
-    EXPLAINED: "Different numbers or layout, explained by a rule (reason given).",
+    DIFFERENT: "Needs action: a part is on one BOM only, or the quantity is different.",
+    CHECK: "A person should look: the tool suggests a match or cannot decide (the reason says what to check).",
+    EXPLAINED: "Looks different, but a known reason makes it acceptable (the reason says which). No action.",
     SAME: "Same part, same quantity.",
-    GROUP: "Group / phantom header; its parts are on the rows below it.",
-    NOT_USED: "Not used in this comparison (hollowed paint phantom, other model, inactive in Macola).",
+    GROUP: "Header of a group, phantom or assembly; its parts are on the rows below it.",
+    NOT_USED: "Shown for reference, not compared (inactive in Macola, paint phantom Macola does not use, "
+              "other model).",
 }
+GLOSSARY = [
+    ("Production-order BOM", "The SAP list of parts issued to production for one build (the SAP export used here)."),
+    ("Master BOM", "The SAP BOM that variants are built from. Corrections are made there."),
+    ("Phantom", "A SAP group that is never built or stocked. On the production order it is broken down: its "
+                "parts are issued one by one (Phantom item = X in the export)."),
+    ("Assembly", "A part made of other parts that is not a phantom. SAP issues it to production as one part "
+                 "number, already assembled, so its parts are not listed."),
+    ("Inactive in Macola", "Obsolete or not yet effective on the run date. Listed at the end in grey, not compared."),
+]
 
 COLUMNS = ["Lvl", "Macola number", "Macola description", "Macola qty", "Macola unit", "Macola parent",
            "Lvl ", "SAP number", "SAP description", "SAP qty", "SAP unit", "SAP parent",
@@ -92,8 +106,8 @@ COLUMNS = ["Lvl", "Macola number", "Macola description", "Macola qty", "Macola u
 NM = 6  # Macola block width
 TOP_LEVEL = "(top level)"
 
-PACKAGING_NOTE = ("Packaging: differences may be expected (e.g. BITZER Germany uses a sticker or label "
-                  "BITZER US does not). Review separately, lower priority.")
+PACKAGING_NOTE = ("Packaging: may differ on purpose (for example, BITZER Germany uses a sticker or label that "
+                  "BITZER US does not). Lower priority; review separately.")
 SIMILARITY_MIN = 0.80
 
 _MOTOR = re.compile(r"\bMOTOR\b|^MTR\b|\bMTR,")
@@ -108,10 +122,18 @@ MACHINING_WORDS = re.compile(r"\bMACH\b|\bMACHINING\b|\bMACH LB")
 RAW_FIRST_DIGIT = "5"  # raw casting number = parent number with its first digit changed to this
 RAW_WORDS = re.compile(r"\bRAW\b|\bCSTG\b|\bCASTING\b")
 MACHINING_RAW_TAG = "Macola machining/raw-casting step"
-# Rule 11: Macola lines inside an assembly SAP may deliver assembled (non-phantom single part): Check + note
-ASSEMBLED_TAG = "Possible explanation (SAP line is a non-phantom single part):"
-ASSEMBLED_WHY = ("SAP may deliver assembly {sap} to production already assembled (listed as one part), so its "
-                 "components are not in the SAP production BOM. Confirm.")
+# Rule 11: Macola lines inside an assembly SAP issues to production as one part (non-phantom): Explained
+ASSEMBLED_TAG = "Part of assembly"
+ASSEMBLED_WHY = ("Part of assembly {mac} (SAP {sap}). SAP issues this assembly to production as one finished "
+                 "part (it is not a phantom), so its parts are not listed separately on the SAP production "
+                 "BOM. Only phantoms are broken down into their parts. Acceptable.")
+EMPTY_PHANTOM_WHY = ("Part of {mac} in Macola. SAP has {sap} as a phantom (a group SAP breaks down into its parts) "
+                     "but shows no parts under it, so SAP will not issue this part to production. Check the "
+                     "phantom's contents on the master BOM.")
+DESC_ONLY_WHY = ("Part of {mac} in Macola. SAP lists {sap} as one part; {mac} and {sap} were only matched by "
+                 "description, so confirm they are the same and that {sap} includes this part.")
+SUPERSEDED_HOST_WHY = ("Part of {mac} in Macola. SAP lists {sap} as one part; see the Check row of {sap} first "
+                       "(the numbers may not be the same part).")
 _BASE = re.compile(r"^(\d)(\d{5})-(\d{2})$")
 
 # Rule 7: a Macola-only and a SAP-only line with (nearly) the same description are proposed as one part
@@ -119,10 +141,14 @@ DESC_MATCH_MIN = 0.95
 # Rule 8: Macola placeholders and obsolete lines with no SAP counterpart
 PLACEHOLDER_WORDS = re.compile(r"EMPTY PHANTOM|NO SELECTION")
 OBSOLETE_START = re.compile(r"^(?:OBSOLETE|OBS)\b")
-PLACEHOLDER_REASON = "Macola placeholder / obsolete line, not needed in SAP."
+PLACEHOLDER_REASON = "Macola placeholder or obsolete line (not a real part); SAP does not need it. Acceptable."
 # Rule 10: SAP-only Reman option groups (known; awaiting dependency changes on the master BOM)
 REMAN_WORDS = re.compile(r"^REMAN\b")
-REMAN_LINE = "Reman option group: awaiting dependency changes on the master BOM; not in Macola."
+REMAN_LINE = ("Reman option group: only in SAP; known, waiting for the selection rules (dependencies) to be "
+              "changed on the master BOM.")
+INACTIVE_REASON = "Inactive in Macola on the run date (obsolete or not yet effective); for reference, not compared."
+ONLY_SAP = "Only on the SAP BOM: SAP will issue this part to production, Macola does not use it here."
+ONLY_MACOLA = "Only on the Macola BOM: production uses it today, but SAP will not issue it here."
 
 
 class SimpleCheckError(AssertionError):
@@ -215,13 +241,55 @@ def _rows_from_tree(run, macola: pd.DataFrame, sap: pd.DataFrame) -> list:
     return rows
 
 
+# Rule 12: notes from the detailed comparison in plain words (jacob / Miguel 2026-12-16: the team is new to
+# SAP, so a note must not assume SAP knowledge, and noise that explains nothing is dropped). Applied in order.
+_PLAIN = [(re.compile(a), b) for a, b in (
+    (r"EA = PC \(Unit map\)\.", ""),
+    (r"Quantities on these two lines differ; the part's total per model is judged on 'Parts compared'\.", ""),
+    # inactive lines are listed at the end (grey) and never compared, so counting them here explains nothing
+    (r"\d+ more Macola line\(s\) inactive, not compared\.", ""),
+    # the per-part totals note ('In 3 places: total Macola 7, SAP 3') says this in numbers
+    (r"(?:Macola|SAP) has more lines of this part than the other system; overall result for the part: [^.]*\.", ""),
+    (r"Old part \S+ obsolete in Macola(?: \(replaced by this part, from its description\))?\.", ""),
+    (r"Inside a Macola packaging group \(GRP,PKG\): packaging\.", ""),
+    (r"\bIn SAP only\.", ONLY_SAP),
+    (r"\bIn Macola only\.", ONLY_MACOLA),
+    (r"SAP phantom with no components\.",
+     "SAP phantom with no parts under it in the export, so SAP issues nothing for it."),
+    (r"Has components in Macola; single line in SAP\.",
+     "Macola lists the parts of this group or assembly; SAP has it as one line."),
+    (r"Has components in SAP; single line in Macola\.",
+     "SAP lists parts under this line; Macola has it as one part."),
+    (r"Obsolete by description \('([^']*)'(?:, replaced by ([^)]*))?\)\.",
+     lambda m: f"Macola's description marks this part obsolete ('{m.group(1)}')"
+               + (f" and replaced by {m.group(2)}" if m.group(2) else "") + ", but Macola still uses it."),
+    (r"only as a phantom with no components", "only as an empty phantom (no parts under it in the export)"),
+    (r"The part will not be issued from SAP\.", "SAP will not issue this part to production."),
+    (r"SAP has the replacement (\S+): counted as a match; old part (\S+) obsolete in Macola "
+     r"\(replaced by ([^,]+), from the description\)\.",
+     r"Number change: Macola uses the old part \2, its description says replaced by \3; SAP already uses the "
+     r"new number \1. Acceptable."),
+    (r"the SAP export lists the kit as one part, not its contents\.",
+     "SAP lists the kit as one part; its parts are not listed separately."),
+    (r"Same after a Unit map conversion \(e\.g\. GA to L\); flagged to check\.",
+     "Same quantity after converting the unit (Unit map, for example GA to L); check the conversion."),
+    (r"Units can't be converted \(e\.g\. KG vs GAL\)\.",
+     "The units cannot be converted (for example KG and GAL); compare the quantity by hand."),
+)]
+_REPLACES = re.compile(r"Replaces ([^()]+?) \(from the description\)\.")
+
+
 def _clean(reason: str) -> str:
-    """Drop noise and repeated sentences."""
-    reason = reason.replace("EA = PC (Unit map).", "")
-    reason = reason.replace("Quantities on these two lines differ; the part's total per model is judged on "
-                            "'Parts compared'.", "")
+    """Plain words (rule 12), then drop repeated sentences."""
+    for rx, new in _PLAIN:
+        reason = rx.sub(new, reason)
+    # 'Replaces x (from the description).' repeats a replacement note when there is one
+    for m in list(_REPLACES.finditer(reason)):
+        old = m.group(1)
+        keep = "" if f"replaces {old}" in reason else f"Macola's description says this part replaces {old}."
+        reason = reason.replace(m.group(0), keep)
     out = []
-    for s in re.split(r"(?<=\.)\s+", reason.strip()):
+    for s in re.split(r"(?<=\.)\s+(?=[A-Z(])", reason.strip()):
         s = s.strip()
         if s and s not in out:
             out.append(s)
@@ -254,8 +322,8 @@ def _set_replacement_result(rows: list, r: Row, text: str, old_keys: list, new_k
         target = sap_new or f"the SAP number of {_given(r.m)}"
         r.superseded = True
         r.result = CHECK
-        r.reason = (f"SAP uses {_given(r.s)}; Macola uses {_given(r.m)}, which its description says "
-                    f"replaces {old_given}. Confirm they are the same part; if yes, change {_given(r.s)} "
+        r.reason = (f"Different numbers: SAP uses {_given(r.s)}; Macola uses {_given(r.m)}, which its description "
+                    f"says replaces {old_given}. Confirm they are the same part; if yes, change {_given(r.s)} "
                     f"to {target} on the master BOM.")
         if abs(_qty(r.m) - _qty(r.s)) > 1e-9:
             r.reason += " Quantities differ too."
@@ -264,15 +332,21 @@ def _set_replacement_result(rows: list, r: Row, text: str, old_keys: list, new_k
         r.result, r.reason = DIFFERENT, text + " Quantities differ."
     else:
         r.superseded = False
-        r.result, r.reason = EXPLAINED, text
+        r.result, r.reason = EXPLAINED, text + " Same part, new number. Acceptable."
+
+
+def _number_change(source: str, old: str, new: str) -> str:
+    """'Number change: ...' read from a Macola description (old part 'replaced by', or new part 'replaces')."""
+    if source == old:
+        return f"Number change: Macola's description of {old} says replaced by {new}."
+    return f"Number change: Macola's description of {new} says it replaces {old}."
 
 
 def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
     for old, new, source in _replacements(macola_all):
         old_keys = parttypes.replacement_keys(old)
         new_keys = parttypes.replacement_keys(new)
-        text = (f"Replacement: Macola {source} description says "
-                + (f"replaced by {new}" if source == old else f"it replaces {old}") + ".")
+        text = _number_change(source, old, new)
         m_row = next((r for r in rows if r.m is not None and r.s is None and not r.is_group()
                       and r.key("Macola") in old_keys + new_keys), None)
         if m_row is None:
@@ -284,8 +358,10 @@ def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
             s_row = next((r for r in rows if r.s is not None and r.m is None and not r.is_group()
                           and r.key("SAP") in old_keys + new_keys), None)
         if s_row is None:
-            if m_row.result != EXPLAINED:
-                m_row.notes.append(text + " The other number is not on the SAP BOM.")
+            # only useful when Macola still uses the old number; on the new number it is history
+            if m_row.result != EXPLAINED and m_row.key("Macola") in old_keys and source == old:
+                m_row.notes.append(f"Macola's description says {old} was replaced by {new}; SAP has neither "
+                                   "number here.")
             continue
         _merge(rows, m_row, s_row)
         _set_replacement_result(rows, m_row, text, old_keys, new_keys, old)
@@ -325,11 +401,11 @@ def _rule_motor(rows: list) -> list:
         kids = _children(rows, ph, "SAP")
         ph.result = GROUP
         if any(k.m is not None for k in kids):
-            ph.reason = "SAP motor phantom; the motor below is on both BOMs."
+            ph.reason = "SAP motor phantom; the motor is on the row below, on both BOMs."
             continue
         mtr = next((r for r in rows if r.m is not None and r.s is None and not r.is_group()
                     and id(r) not in used and _MOTOR.search(_desc(r.m))), None)
-        ph.reason = "SAP motor phantom; Macola has the motor as one line."
+        ph.reason = "SAP motor phantom; Macola lists the motor as one line, placed below."
         if mtr is None:
             continue
         used.add(id(mtr))
@@ -337,13 +413,13 @@ def _rule_motor(rows: list) -> list:
         if free is not None:
             _merge(rows, free, mtr)
             free.result = CHECK
-            free.reason = (f"Motor: Macola {_given(free.m)} placed on SAP motor phantom {num}; "
-                           "confirm the motor numbers are the same motor.")
+            free.reason = (f"Motor: Macola motor {_given(free.m)} is shown next to the motor in SAP motor phantom "
+                           f"{num}; the numbers differ, confirm it is the same motor.")
         else:
             _place_under(rows, ph, mtr, "SAP")
             mtr.result = EXPLAINED
-            mtr.reason = (f"Motor: Macola motor placed under SAP motor phantom {num}"
-                          + (" (no components in the SAP export)." if not kids else "."))
+            mtr.reason = (f"Motor: Macola motor shown under SAP motor phantom {num}"
+                          + (" (SAP shows no parts under the phantom)." if not kids else ".") + " Acceptable.")
     return rows
 
 
@@ -386,28 +462,28 @@ def _rule_paint(rows: list) -> list:
             _merge(rows, free, drum)
             units += f", SAP {free.s['qty_extended']:g} {free.s['unit']}"
             free.result = EXPLAINED
-            free.reason = (f"Paint: Macola 50 GA drum part on SAP Top Coat phantom {num}. "
-                           f"Quantity not compared: different units or basis ({units}); SAP paint may be "
-                           "counted by drum or by weight (KG is never converted). Check the paint quantity "
-                           "by hand if it matters.")
+            free.reason = (f"Paint: Macola's 50 GA drum part is matched to SAP Top Coat phantom {num}. "
+                           f"Quantity not compared: different units or basis ({units}); SAP may count "
+                           "paint by drum or by weight (KG is never converted). Check the paint amount by hand "
+                           "if it matters.")
         else:
             _place_under(rows, top, drum, "SAP")
             drum.result = EXPLAINED
-            drum.reason = f"Paint: Macola 50 GA drum part placed under SAP Top Coat phantom {num}."
+            drum.reason = f"Paint: Macola's 50 GA drum part is shown under SAP Top Coat phantom {num}. Acceptable."
         # a Macola paint group holding only the drum: its header goes on the Top Coat row
         if header is not None and header.s is None and header.is_group() and \
                 not [r for r in rows if r.m is not None and _parent(r.m) == int(header.m["line_id"])
                      and r.s is None]:
             _merge(rows, top, header)
-        top.result, top.reason = GROUP, "SAP Top Coat phantom; Macola paint is one 50 GA drum part."
+        top.result, top.reason = GROUP, "SAP Top Coat phantom; Macola lists paint as one 50 GA drum part."
     for p in phantoms:
         if p is top:
             continue
-        p.result, p.reason = NOT_USED, ("SAP paint phantom not used in Macola (Macola paint is one drum part)"
-                                        + ("." if p.is_group() else "; no components in the SAP export."))
+        p.result, p.reason = NOT_USED, ("SAP paint phantom; Macola lists paint as one drum part, so this is not "
+                                        "compared" + ("." if p.is_group() else " (SAP shows no parts under it)."))
         for k in _children(rows, p, "SAP"):
             if k.m is None:
-                k.result, k.reason = NOT_USED, "Under a SAP paint phantom that Macola does not use."
+                k.result, k.reason = NOT_USED, "Under a SAP paint phantom that Macola does not use; not compared."
     return rows
 
 
@@ -503,8 +579,8 @@ def _rule_packaging(rows: list, vocab, pkg_keys: set, links: list) -> list:
         used_m.add(mk)
         links.append((mk, sk))
         srs, mrs = list(s_parts[sk]), list(m_parts[mk])
-        words = (f"Proposed match, confirm: descriptions {score:.0%} alike (Macola {_given(mrs[0].m)}, "
-                 f"SAP {_given(srs[0].s)}). ")
+        words = (f"Proposed match, confirm: different numbers, descriptions {score:.0%} alike (Macola "
+                 f"{_given(mrs[0].m)}, SAP {_given(srs[0].s)}). ")
         # row by row: same place on both BOMs first, then the same quantity, then in order
         for test in (lambda m, s: _same_place(rows, m.m, s.s) and abs(_qty(m.m) - _qty(s.s)) <= 1e-9,
                      lambda m, s: _same_place(rows, m.m, s.s),
@@ -523,8 +599,8 @@ def _rule_packaging(rows: list, vocab, pkg_keys: set, links: list) -> list:
         for r in [*mrs, *srs]:
             r.status = ""
             r.result = CHECK
-            r.reason = (words + f"Not paired on this row (the part is in a different number of places). "
-                        + PACKAGING_NOTE)
+            r.reason = (words + "Not paired on this row (the part is in a different number of places on each "
+                                "BOM). " + PACKAGING_NOTE)
     for r in rows:
         if r.result in (DIFFERENT, CHECK) and not r.is_group() and r.line is not None and \
                 _is_packaging(r.line, vocab, pkg_keys) and "Proposed match" not in r.reason:
@@ -639,19 +715,17 @@ def _rule_repair(rows: list, reps: list) -> list:
                 continue
             r.status, r.notes, r.superseded = "", [], False
             if r.m is None:
-                r.result, r.reason = DIFFERENT, "In SAP only."
+                r.result, r.reason = DIFFERENT, ONLY_SAP
             elif r.s is None:
-                r.result, r.reason = DIFFERENT, "In Macola only."
+                r.result, r.reason = DIFFERENT, ONLY_MACOLA
                 if _host(rows, r) is not None:
-                    r.reason = (f"Missing in SAP {_given(_host(rows, r).s)}: Macola has {_qty(r.m):g} of "
-                                f"{_given(r.m)} here, SAP none.")
+                    r.reason = _missing_in(rows, r)
             elif r.key("Macola") == r.key("SAP"):
                 eq = abs(_qty(r.m) - _qty(r.s)) <= 1e-9
                 r.result, r.reason = (SAME, "") if eq else (DIFFERENT, "Quantities differ.")
             else:
                 o, n, old, new_, src = rep_by[frozenset((r.key("Macola"), r.key("SAP")))]
-                text = (f"Replacement: Macola {src} description says "
-                        + (f"replaced by {new_}" if match_key(src) == o else f"it replaces {old}") + ".")
+                text = _number_change(src, old, new_)
                 _set_replacement_result(rows, r, text, parttypes.replacement_keys(old),
                                         parttypes.replacement_keys(new_), old)
     return rows
@@ -704,6 +778,11 @@ def _host(rows: list, r: Row):
     return host
 
 
+def _missing_in(rows: list, r: Row) -> str:
+    return (f"Missing in SAP group {_given(_host(rows, r).s)}: Macola has {_qty(r.m):g} of {_given(r.m)} here, "
+            "SAP has none.")
+
+
 def _rule_totals(rows: list, links: list) -> list:
     fam = _Families(links)
     places: dict = {}
@@ -712,9 +791,24 @@ def _rule_totals(rows: list, links: list) -> list:
             continue
         for k in {r.key("Macola"), r.key("SAP")} - {""}:
             places.setdefault(fam.find(k), set()).add(i)
+    inside: dict = {}  # part -> assemblies SAP issues as one part that hold it in Macola (rule 11)
+    for r in rows:
+        if r.in_sap_part and r.result == EXPLAINED and r.reason.startswith(ASSEMBLED_TAG):
+            host = _sap_part_host(rows, r)
+            inside.setdefault(fam.find(r.key("Macola")), []).append(_given(host.m))
     for root, idx in places.items():
         idx = sorted(idx)
+        also = sorted(set(inside.get(root, [])))
+        if also:
+            rows[idx[0]].notes.append(f"Macola also has this part inside assembly {', '.join(also)}, which SAP "
+                                      "issues as one part; not counted here (see that row).")
         if len(idx) < 2:
+            r = idx and rows[idx[0]]
+            # the detailed comparison judges the part's total over all places; with the lines inside an assembly
+            # SAP issues as one part left out, a single row with the same part and quantity is a match
+            if r and r.m is not None and r.s is not None and r.result == DIFFERENT and not r.superseded \
+                    and r.key("Macola") == r.key("SAP") and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
+                r.result, r.reason, r.status = SAME, "", ""
             continue
         keys = {k for i in idx for k in (rows[i].key("Macola"), rows[i].key("SAP")) if k and fam.find(k) == root}
         mt = sum(_qty(rows[i].m) for i in idx if rows[i].m is not None and rows[i].key("Macola") in keys)
@@ -727,26 +821,26 @@ def _rule_totals(rows: list, links: list) -> list:
                     names.setdefault(match_key(_given(x)), _given(x))
         nums = [names[k] for k in sorted(names)]
         together = f"; {', '.join(nums)} counted as one part" if len(keys) > 1 else ""
-        note = f"In {len(idx)} places: total Macola {mt:g}, SAP {st:g}" + (" (same)" if same else "") + together + "."
+        note = (f"In {len(idx)} places: total Macola {mt:g}, SAP {st:g}" + (" (same)" if same else "")
+                + together + ".")
         for i in idx:
             r = rows[i]
             both = r.m is not None and r.s is not None
             if r.superseded:
                 pass  # a correction; only the totals note is added
             elif same and r.result in (DIFFERENT, CHECK) and r.status in (QTY_DIFFERS, "Extra line – review"):
-                r.result, r.reason = EXPLAINED, "Split differently, same total."
+                r.result, r.reason = EXPLAINED, ("Quantities are split differently over the places, but the "
+                                                 "total is the same. Acceptable.")
             elif not same and r.status == "Extra line – review" and not both:
                 r.result = DIFFERENT
-                r.reason = f"Only in {'Macola' if r.m is not None else 'SAP'} on this row."
-                host = _host(rows, r)
-                if host is not None:
-                    r.reason = (f"Missing in SAP {_given(host.s)}: Macola has {_qty(r.m):g} of "
-                                f"{_given(r.m)} here, SAP none.")
+                r.reason = f"Only on the {'Macola' if r.m is not None else 'SAP'} BOM in this place."
+                if _host(rows, r) is not None:
+                    r.reason = _missing_in(rows, r)
             elif r.status == QTY_DIFFERS and both and abs(_qty(r.m) - _qty(r.s)) <= 1e-9:
-                r.result, r.reason = SAME, "This row agrees."
+                r.result, r.reason = SAME, ""
             if not same and r.result == SAME and not r.superseded:
                 flagged = "Check" if any(rows[j].superseded for j in idx) else "Different"
-                r.reason = f"Match here; the part total differs (see the {flagged} row)."
+                r.reason = f"This row matches, but the part's total differs (see the {flagged} row)."
             r.notes.insert(0, note)
     return rows
 
@@ -842,35 +936,43 @@ def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> lis
 
 
 def _delivered_assembled(host: Row) -> bool:
-    """Rule 11 (note only, rows stay Check): the SAP line is a real (non-phantom) single part, paired with the
-    Macola assembly by the same number (or by an explained replacement). A phantom is exploded into the production order, so a phantom
+    """Rule 11: the SAP line is a real (non-phantom) single part, paired with the Macola assembly by the same
+    number (or by an explained replacement). A phantom is broken down on the production order, so a phantom
     without contents is NOT this case; nor is a pair proposed by description only."""
     if host.s is None or bool(host.s["has_children"]) or bool(host.s.get("is_phantom", False)):
         return False
     return host.key("Macola") == host.key("SAP") or (host.result == EXPLAINED and not host.superseded)
 
 
+ASSEMBLY_HEADER = ("Macola lists the parts of this assembly; SAP issues it to production as one part (not a "
+                   "phantom). Its parts are on the rows below.")
+
+
 def _rule_inside_sap_part(rows: list) -> list:
-    """Macola lines (at any depth) inside a part that SAP lists as ONE part: SAP cannot show them, so they
-    are Check, say so, and are left out of the per-part totals (no 'SAP 0'). When that SAP line is a
-    non-phantom single part paired by number (rule 11), the note adds a possible explanation: delivered
-    assembled. They stay Check (jacob 2026-12-14: confirm, don't assume)."""
+    """Macola lines (at any depth) inside a part that SAP lists as ONE part, left out of the per-part totals
+    (no 'SAP 0'). Rule 11: an assembly SAP issues as one part (non-phantom, paired by number) explains them
+    (light green). Otherwise they are Check with the reason in words."""
     for r in rows:
         host = _sap_part_host(rows, r)
         if host is None:
             continue
         r.in_sap_part = True
-        if r.result in (EXPLAINED, NOT_USED, GROUP):
+        if r.result in (NOT_USED, GROUP) or (r.result == EXPLAINED and r.reason.startswith(MACHINING_RAW_TAG)):
             continue
-        if r.result == DIFFERENT:
-            r.result = CHECK
-        if "Inside SAP" not in r.reason:
-            what = ("it is a SAP phantom with no contents in the export, so this part is not issued"
-                    if bool(host.s.get("is_phantom", False)) else "the SAP export lists it as one part, not its contents")
-            r.reason = (f"Inside SAP {_given(host.s)} (Macola {_given(host.m)}); {what}. "
-                        + r.reason.replace("In Macola only.", "").strip()).strip()
+        names = {"mac": _given(host.m), "sap": _given(host.s)}
+        r.status, r.notes = "", []
         if _delivered_assembled(host):
-            r.reason = f"{r.reason} {ASSEMBLED_TAG} {ASSEMBLED_WHY.format(sap=_given(host.s))}"
+            r.result, r.reason = EXPLAINED, ASSEMBLED_WHY.format(**names)
+            if host.result == GROUP:
+                host.reason = ASSEMBLY_HEADER
+            continue
+        r.result = CHECK
+        if bool(host.s.get("is_phantom", False)):
+            r.reason = EMPTY_PHANTOM_WHY.format(**names)
+        elif host.superseded:
+            r.reason = SUPERSEDED_HOST_WHY.format(**names)
+        else:
+            r.reason = DESC_ONLY_WHY.format(**names)
     return rows
 
 
@@ -924,8 +1026,9 @@ def _rule_qty_words(rows: list) -> list:
             continue
         k = next(iter(ratios))
         factor = f"Macola {round(k, 2):g}x SAP" if k > 1 else f"SAP {round(1 / k, 2):g}x Macola"
-        h.notes.append(f"All lines in this group differ by the same factor ({factor}): likely a selection/"
-                       "configuration difference, e.g. a second phantom that should be selected on the variant.")
+        h.notes.append(f"All lines in this group differ by the same factor ({factor}): likely the SAP "
+                       "configuration picks this group a different number of times, e.g. a second phantom "
+                       "that should be selected on the variant.")
     return rows
 
 
@@ -949,8 +1052,9 @@ def _rule_reman(rows: list) -> list:
         r.status, r.result, r.reason = "", CHECK, REMAN_LINE
     n = len(heads)
     header = Row(result=CHECK, title=f"Reman option groups ({n})",
-                 reason=f"Reman option groups ({n}), awaiting dependency changes on the master BOM; not in Macola. "
-                        "The lines are below (grouped; use the + / - at the left to show or hide them).")
+                 reason=f"Reman option groups ({n}): only in SAP; known, waiting for the selection rules "
+                        "(dependencies) to be changed on the master BOM. The lines are below (use the + / - at "
+                        "the left to show or hide them).")
     rows.extend([header, *block])
     return rows
 
@@ -982,7 +1086,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_qty_words(rows)
     rows = _rule_reman(rows)
     for _, r in m_lines[m_lines["line_id"].astype(int).isin(inactive)].iterrows():
-        rows.append(Row(m=r, result=NOT_USED, reason="Inactive in Macola on the as-of date; not compared."))
+        rows.append(Row(m=r, result=NOT_USED, reason=INACTIVE_REASON))
 
     m_by = {int(x["line_id"]): x for _, x in m_lines.iterrows()}
     s_by = {int(x["line_id"]): x for _, x in s_lines.iterrows()}
@@ -991,6 +1095,8 @@ def build(run, macola, sap) -> pd.DataFrame:
         if r.result in (SAME, GROUP) and not r.notes and r.reason.startswith("Contents compared"):
             r.reason = ""
         reason = _clean(" ".join([*r.notes, r.reason]))
+        if not reason and r.result in (DIFFERENT, CHECK) and r.one_sided and not r.is_group():
+            reason = ONLY_MACOLA if r.m is not None else ONLY_SAP
         rec = {c: "" for c in COLUMNS}
         if r.m is not None:
             rec.update({"Lvl": int(r.m["level"]), "Macola number": _given(r.m), "Macola description": r.m["description"],
@@ -1037,8 +1143,7 @@ def counts(table: pd.DataFrame) -> dict:
 
 
 def assembled_count(table: pd.DataFrame) -> int:
-    return int(((table["Result"] == CHECK) & table["Reason"].astype(str).str.contains(ASSEMBLED_TAG,
-                                                                                      regex=False)).sum())
+    return int(((table["Result"] == EXPLAINED) & table["Reason"].astype(str).str.startswith(ASSEMBLED_TAG)).sum())
 
 
 def machining_raw_count(table: pd.DataFrame) -> int:
@@ -1083,18 +1188,25 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
     ws.cell(row=r, column=3, value="Part of Explained: Macola machining labour / raw casting lines of a purchased "
                                    "finished part that SAP lists as one part (acceptable).")
     r += 1
-    ws.cell(row=r, column=1, value="Check: maybe delivered assembled")
+    ws.cell(row=r, column=1, value="Explained: assembly parts")
     ws.cell(row=r, column=2, value=assembled_count(table))
-    ws.cell(row=r, column=3, value="Part of Check: Macola lines inside an assembly that is a non-phantom single "
-                                   "part in SAP; possible explanation: delivered to production assembled. Confirm.")
+    ws.cell(row=r, column=3, value="Part of Explained: Macola lines inside an assembly that SAP issues to production "
+                                   "as one part (not a phantom), so SAP does not list its parts.")
     r += 1
     ws.cell(row=r, column=1, value="Check: Reman option lines")
     ws.cell(row=r, column=2, value=int((table["Reason"] == REMAN_LINE).sum()))
-    ws.cell(row=r, column=3, value="Part of Check: SAP-only Reman option groups, awaiting dependency changes on the "
-                                   "master BOM (grouped at the end of 'Side by side').")
+    ws.cell(row=r, column=3, value="Part of Check: SAP-only Reman option groups, waiting for selection rules "
+                                   "(dependencies) on the master BOM (grouped at the end of 'Side by side').")
     r += 2
     ws.cell(row=r, column=1, value="Read the 'Side by side' sheet: filter column Result on Different and Check.")
     r += 2
+    ws.cell(row=r, column=1, value="Words used").font = Font(name=FONT, bold=True)
+    r += 1
+    for word, meaning in GLOSSARY:
+        ws.cell(row=r, column=1, value=word)
+        ws.cell(row=r, column=3, value=meaning)
+        r += 1
+    r += 1
     for label, value in [("Tool version", __version__), *(info or [])]:
         ws.cell(row=r, column=1, value=label)
         ws.cell(row=r, column=2, value=str(value))

@@ -37,7 +37,7 @@ def test_2_placeholder_and_obsolete_lines_are_explained(table):
     for num in ("099-0000-00", "778066-02"):
         r = _row(table, num)
         assert r["SAP number"] == "" and r["Result"] == simple.EXPLAINED
-        assert r["Reason"] == "Macola placeholder / obsolete line, not needed in SAP."
+        assert r["Reason"] == simple.PLACEHOLDER_REASON and r["Reason"].endswith("Acceptable.")
     # an obsolete line that names its replacement is not just obsolete: the new number is missing in SAP
     assert _row(table, "778067-01")["Result"] == simple.DIFFERENT
 
@@ -45,7 +45,7 @@ def test_2_placeholder_and_obsolete_lines_are_explained(table):
 def test_3_reman_lines_grouped_at_the_end_under_one_check_row(table):
     head = table[table["SAP description"] == "Reman option groups (4)"]
     assert len(head) == 1 and head.iloc[0]["Result"] == simple.CHECK
-    assert "awaiting dependency changes on the master BOM; not in Macola" in head.iloc[0]["Reason"]
+    assert "waiting for the selection rules (dependencies) to be changed on the master BOM" in head.iloc[0]["Reason"]
     i = head.index[0]
     below = table.loc[i + 1:]
     assert list(below["SAP number"]) == ["300004966", "300004967", "300004837", "300084250"]
@@ -71,7 +71,7 @@ def test_4_groups_with_identical_descriptions_pair_and_their_parts_sit_below(tab
     kids = table.loc[i + 1:i + 2]
     assert list(kids["Macola number"]) == ["995-0001-02", "963-7000-03"]
     for _, k in kids.iterrows():
-        assert k["Result"] == simple.CHECK and k["Reason"].startswith("Inside SAP 300004887 (Macola 099-0021-02)")
+        assert k["Result"] == simple.CHECK and k["Reason"] == simple.DESC_ONLY_WHY.format(mac="099-0021-02", sap="300004887")
         assert "SAP 0" not in k["Reason"] and "In Macola only" not in k["Reason"]
         assert k["Macola parent"].startswith("099-0021-02")
 
