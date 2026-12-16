@@ -71,7 +71,7 @@ def test_empty_phantom_compared_as_part(run):
 def test_replaced_by_still_compared(run):
     # SAP carries the replacement 70000162 named in the description: one row, counted as a match
     r = _row(run, "70000161")
-    assert r["Status"] == CONVERTED_MATCH and r["SAP number"] == "000000000070000162"
+    assert r["Status"] == MATCH and r["SAP number"] == "000000000070000162"
     assert "replacement" in r["Note"] and r["Replaced by (from description)"] == "700001-62-2K"
 
 

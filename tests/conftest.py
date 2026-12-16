@@ -27,6 +27,17 @@ def run(macola, sap):
 
 
 @pytest.fixture(autouse=True)
+def _litre_rows_in_unit_map(monkeypatch):
+    """The default Unit map has no litre conversion (jacob 2026-12-16). The synthetic fixtures still use litres
+    to exercise the 'Converted match' feature, so the tests add those rows to the default map. The real default
+    is checked in test_units.py (test_default_map_*) with the map read directly."""
+    from bom_compare import units
+    monkeypatch.setattr(units, "DEFAULT_UNIT_MAP_ROWS", list(units.DEFAULT_UNIT_MAP_ROWS) + [
+        ("GA", "L", 3.78541, units.KIND_CONVERT, "test only"),
+        ("GAL", "L", 3.78541, units.KIND_CONVERT, "test only")])
+
+
+@pytest.fixture(autouse=True)
 def _no_local_model_list(monkeypatch):
     """Tests never read a real model list from the local folder (or config.local.ini) on the laptop."""
     from bom_compare import model_list

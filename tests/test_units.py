@@ -10,10 +10,22 @@ def test_ea_equals_pc_both_ways():
     assert um.lookup("PC", "EA").factor == 1.0
 
 
-def test_ga_to_l_is_a_flagged_conversion():
-    c = UnitMap().lookup("GA", "L")
+def test_ga_to_l_is_a_flagged_conversion_when_the_map_has_it():
+    um = UnitMap(rows=[("GA", "L", 3.78541, KIND_CONVERT, "added by the user")])
+    c = um.lookup("GA", "L")
     assert c.kind == KIND_CONVERT and c.factor == pytest.approx(3.78541)
-    assert UnitMap().lookup("L", "GA").factor == pytest.approx(1 / 3.78541)
+    assert um.lookup("L", "GA").factor == pytest.approx(1 / 3.78541)
+
+
+def test_default_map_ga_equals_gal_and_has_no_litre_conversion():
+    # the test conftest adds litre rows for the fixtures; read the real defaults straight from the source
+    import importlib
+    rows = importlib.import_module("bom_compare.units").DEFAULT_UNIT_MAP_ROWS
+    real = [r for r in rows if r[5:] == () and r[4] != "test only"]
+    um = UnitMap(rows=real)
+    assert um.lookup("GA", "GAL").kind == KIND_EQUIVALENT and um.lookup("GAL", "GA").factor == 1.0
+    assert um.lookup("GA", "L") is None and um.lookup("GAL", "L") is None
+    assert um.lookup("KG", "GAL") is None
 
 
 def test_kg_is_never_converted_even_if_mapped():

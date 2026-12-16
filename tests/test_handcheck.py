@@ -55,7 +55,7 @@ def test_case_b_no_replacement_on_macola_bom(macola, sap):
 
 def test_case_c_sap_has_the_replacement(run):
     r = _l1(run).loc["70000161"]
-    assert r["Status"] == "Converted match"  # counted as a match
+    assert r["Status"] == "Match"  # counted as a match (GA = GAL)
     assert "old part 70000161 obsolete in Macola" in r["Note"]
 
 

@@ -25,9 +25,7 @@ UNIT_MAP_COLUMNS = ["From unit", "To unit", "Factor", "Kind", "Note"]
 
 DEFAULT_UNIT_MAP_ROWS = [
     ("EA", "PC", 1.0, KIND_EQUIVALENT, "Each = pieces (decided 2026-12-03)"),
-    ("GA", "L", 3.78541, KIND_CONVERT, "US gallon to litre, flagged"),
-    ("GAL", "L", 3.78541, KIND_CONVERT, "US gallon to litre, flagged"),
-    ("GA", "GAL", 1.0, KIND_CONVERT, "Macola GA vs SAP GAL, flagged until confirmed"),
+    ("GA", "GAL", 1.0, KIND_EQUIVALENT, "Macola GA = SAP GAL, the same gallon (decided 2026-12-16)"),
 ]
 
 
