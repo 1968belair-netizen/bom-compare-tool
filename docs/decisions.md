@@ -556,5 +556,22 @@ ALL hold: the Macola parent is paired by number with a SAP part that has no cont
 (a) child number = parent number + "-X" and the description has MACH / MACHINING, or
 (b) child number = parent number with the first digit changed to 5 (any 2-digit suffix, e.g. 505235-00,
 502371-50) and the description has RAW / CSTG / CASTING.
-Everything else inside a SAP single-part kit stays Check. The note names the pattern that fired. Summary
+Everything else inside a SAP single-part kit is judged by the assembly rule below. The note names the pattern that fired. Summary
 shows "Explained: machining/raw lines". Patterns: constants under "Rule 5" in src/bom_compare/simple.py.
+
+## Side by side: assemblies are issued as one part (jacob 2026-12-16, replaces the 2026-12-14 "stay Check")
+A SAP production-order BOM breaks down only phantoms; an assembly (Phantom item not X) is issued to
+production as one part number, already assembled. So Macola lines inside an assembly that SAP lists as one
+part with no contents, paired by the same number (or an explained replacement), are light green Explained:
+"Part of assembly X (SAP Y). SAP issues this assembly to production as one finished part (it is not a
+phantom) ... Acceptable." Summary row "Explained: assembly parts". These lines are left out of the part
+totals, so the same part elsewhere (e.g. gaskets 372301-03 / 372303-02 in valve group 308000-87, also
+inside kit 372822-05) is a Match with a note pointing to the assembly row. Still Check: contents of a SAP
+phantom that shows no parts (SAP issues nothing for them) and of a pair matched by description only.
+
+## Side by side: plain-language notes (jacob / Miguel 2026-12-16)
+The team is new to SAP, so notes must not assume SAP knowledge. Notes from the detailed comparison are
+rewritten or dropped before they are shown (rule 12, `_PLAIN` in simple.py): e.g. "N more Macola line(s)
+inactive, not compared" and "Macola has more lines of this part than the other system ..." are dropped (the
+inactive lines are listed at the end; totals say it in numbers). The Summary has a "Words used" list
+(production-order BOM, master BOM, phantom, assembly, inactive in Macola).
