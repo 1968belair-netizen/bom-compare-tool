@@ -184,12 +184,12 @@ def _module_table():
     return simple.build(run_comparison(m, s), m, s)
 
 
-def test_module_in_its_own_sap_phantom_is_green():
+def test_module_in_own_phantom_and_in_box_phantom_green_box_copy_check():
     t = _module_table()
-    print(t[["Macola number", "SAP number", "Result", "Reason"]].to_string())
     own = t[(t["SAP number"] == "34703503") & (t["Macola number"] == "")]
     assert len(own) == 1
     r = own.iloc[0]
-    assert r["Result"] == simple.EXPLAINED and "own phantom 30809416" in r["Reason"]
-    paired = t[t["Macola number"] == "347035-03"].iloc[0]
-    assert "total Macola 1, SAP 2" not in paired["Reason"]
+    assert r["Result"] == simple.EXPLAINED and "own phantom 30809416" in r["Reason"] and "counts as the module" in r["Reason"]
+    box = t[t["Macola number"] == "347035-03"].iloc[0]
+    assert box["Result"] == simple.CHECK
+    assert "remove it from 34350260 on the master BOM" in box["Reason"] and "30809416" in box["Reason"]

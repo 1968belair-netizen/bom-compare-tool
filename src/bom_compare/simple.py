@@ -1160,12 +1160,12 @@ def _rule_inside_sap_part(rows: list) -> list:
 # ---------------------------------------------------------------- rule 8: Macola placeholders / obsolete lines
 
 def _rule_own_phantom(rows: list) -> list:
-    """A SAP-only line that sits alone under a SAP phantom with the same description, while the same part is
-    already paired with a Macola line elsewhere (jacob 2026-12-16: the SE-B control modules have a dedicated SAP
-    phantom, 30809416, that wraps the module). SAP wraps the module in its own phantom; same module, green, and
-    left out of the part's totals."""
+    """A part listed alone under a SAP phantom with the same description (the SE-B control modules have a dedicated
+    SAP phantom, 30809416) AND directly in another SAP parent (jacob 2026-12-18): the dedicated phantom stays as is,
+    its copy is green and counts as the module; the copy in the other parent (the terminal box) is orange Check:
+    remove it from that parent on the master BOM. The phantom copy is left out of the part's totals."""
     s_row = {int(r.s["line_id"]): r for r in rows if r.s is not None}
-    paired_keys = {r.key("SAP") for r in rows if r.m is not None and r.s is not None}
+    wrapped: dict = {}  # SAP part key -> the phantom that wraps it
     for r in rows:
         if r.s is None or r.m is not None or r.is_group() or r.result not in (CHECK, DIFFERENT):
             continue
@@ -1173,13 +1173,24 @@ def _rule_own_phantom(rows: list) -> list:
         ph = s_row.get(pid) if pid is not None else None
         if ph is None or ph.m is not None or not (bool(ph.s["is_phantom"]) or ph.is_group()):
             continue
-        if r.key("SAP") not in paired_keys or similarity(_desc(r.s), _desc(ph.s)) < DESC_MATCH_MIN:
+        if similarity(_desc(r.s), _desc(ph.s)) < DESC_MATCH_MIN:
+            continue
+        others = [x for x in rows if x is not r and x.s is not None and x.m is not None
+                  and x.key("SAP") == r.key("SAP") and _parent(x.s) != pid]
+        if not others:
             continue
         r.result = EXPLAINED
         r.in_sap_part = True
-        r.reason = (f"SAP wraps this module in its own phantom {_given(ph.s)} (same description); the same module "
-                    f"{_given(r.s)} is also on the Macola BOM at another row. Acceptable.")
+        r.reason = (f"SAP lists this module in its own phantom {_given(ph.s)} (same description). That phantom stays "
+                    "as it is and counts as the module. Acceptable.")
         r.notes = []
+        for x in others:
+            host = s_row.get(_parent(x.s))
+            where = f" {_given(host.s)}" if host is not None else " parent"
+            x.result = CHECK
+            x.reason = (f"SAP also has this module in its own phantom {_given(ph.s)}; remove it from{where} on the "
+                        "master BOM.")
+            x.notes = []
     return rows
 
 
