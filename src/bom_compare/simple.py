@@ -1382,6 +1382,7 @@ def machining_raw_count(table: pd.DataFrame) -> int:
 FONT = "Tahoma"
 THIN = Side(style="thin", color="BFBFBF")
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+HIDDEN_BY_DEFAULT = ("Macola parent",)
 WIDTHS = {"Lvl": 4, "Macola number": 15, "Macola description": 36, "Macola qty": 8, "Macola unit": 6,
           "Macola parent": 24, "Lvl ": 4, "SAP number": 13, "SAP description": 36, "SAP qty": 8, "SAP unit": 6,
           "SAP parent": 24,
@@ -1455,6 +1456,8 @@ def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: 
         cell.fill = PatternFill("solid", fgColor="D9D9D9")
         cell.border = BOX
         ws.column_dimensions[get_column_letter(i)].width = WIDTHS[c]
+        if c in HIDDEN_BY_DEFAULT:  # still present; the user can unhide it in Excel
+            ws.column_dimensions[get_column_letter(i)].hidden = True
     divider = Side(style="medium", color="404040")
     for rec in table.itertuples(index=False):
         values = ["" if (isinstance(v, float) and pd.isna(v)) else v for v in rec]
