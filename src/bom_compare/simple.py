@@ -1250,6 +1250,72 @@ def _rule_own_phantom(rows: list) -> list:
     return rows
 
 
+# Rule 13: oils with different part numbers in SAP and Macola pair on the oil grade (jacob 2026-12-18)
+OIL_TYPE = "Oil"
+OIL_GRADE = re.compile(r"(?<![A-Z0-9])([A-Z]{2,4})\s?(\d{2,3})(?![0-9])")
+OIL_GAL_TO_L = 3.78541
+OIL_QTY_TOLERANCE = 0.15  # the two amounts are shown either way; within 15 % is green, otherwise orange Check
+
+
+def _oil_grade(text) -> str:
+    """Grade token such as 'BSE32' from 'OIL,SOLEST 31HE,55GAL,BSE32' or 'Refrigerator oil BSE 32 Tank'."""
+    up = str(text or "").upper()
+    grades = [a + b for a, b in OIL_GRADE.findall(up) if a not in ("GAL", "DIN", "NPT", "UNF", "ISO")]
+    return grades[-1] if grades else ""
+
+
+def _rule_oil(rows: list, vocab, unit_map) -> list:
+    """A Macola-only and a SAP-only oil line with the same grade are the same oil under different part numbers.
+    One oil per grade on each side: paired. Several on a side: only a note (a person decides). Amounts are
+    compared only through the Unit map (GA = GAL, GAL to L); both original quantities stay in the note."""
+    def oils(side, is_m):
+        out = []
+        for r in rows:
+            line = r.m if is_m else r.s
+            if line is None or (r.s is not None if is_m else r.m is not None) or r.is_group() \
+                    or r.result not in (DIFFERENT, CHECK):
+                continue
+            if vocab.part_type(str(line["description"] or "")) == OIL_TYPE and _oil_grade(line["description"]):
+                out.append(r)
+        return out
+    ms, ss = oils("m", True), oils("s", False)
+    for grade in sorted({_oil_grade(r.m["description"]) for r in ms} & {_oil_grade(r.s["description"]) for r in ss}):
+        gm = [r for r in ms if _oil_grade(r.m["description"]) == grade]
+        gs = [r for r in ss if _oil_grade(r.s["description"]) == grade]
+        if len(gm) != 1 or len(gs) != 1:
+            for r in gm + gs:
+                r.notes.append(f"Possible oil match: several oils of grade {grade} on the two BOMs; pair them by hand.")
+            continue
+        m, s_ = gm[0], gs[0]
+        mq, su, sq, mu = _qty(m.m), s_.s["unit"], _qty(s_.s), m.m["unit"]
+        _merge(rows, m, s_)
+        both = f"Macola {mq:g} {mu}; SAP {sq:g} {su}."
+        head = f"Same oil ({grade}), different part numbers in SAP ({_given(m.s)}) and Macola ({_given(m.m)})."
+        conv = unit_map.lookup(mu, su)
+        m.status = ""
+        if conv is None and {normalize_unit(mu), normalize_unit(su)} == {"GAL", "L"}:
+            # the default Unit map has no litre row (decided earlier); for oil amounts only, a US gallon is
+            # 3.78541 L, and the note says so
+            from .units import Conversion, KIND_CONVERT
+            conv = Conversion(OIL_GAL_TO_L if normalize_unit(mu) == "GAL" else 1 / OIL_GAL_TO_L, KIND_CONVERT)
+        if conv is None:
+            m.result = CHECK
+            m.reason = f"{head} {both} The units differ and the Unit map has no conversion, so the amounts are not compared."
+            continue
+        mq_in_s = mq * conv.factor
+        gap = abs(mq_in_s - sq) / max(mq_in_s, sq) if max(mq_in_s, sq) else 0.0
+        flag = "" if conv.factor == 1.0 else (f" ({mq:g} {mu} = {mq_in_s:.2f} {su}; 1 US gallon = 3.785 L, used for "
+                                              "this oil check only)")
+        if gap <= OIL_QTY_TOLERANCE:
+            m.result = EXPLAINED
+            m.reason = f"{head} {both}{flag} The amounts are {gap:.0%} apart. Acceptable."
+        else:
+            m.result = CHECK
+            m.reason = (f"{head} {both}{flag} The amounts are {gap:.0%} apart: check the quantity "
+                        "(more than 15% difference).")
+    return rows
+
+
 def _rule_placeholder(rows: list) -> list:
     """A Macola-only line that is a placeholder ('EMPTY PHANTOM', 'NO SELECTION') or marked obsolete at the
     start of its description (OBSOLETE / OBS, no replacement named) is explained: not needed in SAP."""
@@ -1353,6 +1419,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_paint(rows)
     rows = _rule_packaging(rows, run.vocab, pkg_keys, links)
     rows = _rule_same_description(rows, run.vocab, pkg_keys, links)
+    rows = _rule_oil(rows, run.vocab, run.unit_map)
     rows = _rule_machining_raw(rows)
     rows = _rule_inside_sap_part(rows)
     rows = _rule_own_phantom(rows)

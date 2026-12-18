@@ -228,3 +228,32 @@ def test_sap_on_replacement_of_two_inactive_macola_lines_is_green():
 def test_replacement_stays_orange_when_quantity_or_parent_differs():
     assert _row(_gasket_table("5"), sap="37241503")["Result"] != simple.EXPLAINED
     assert _row(_gasket_table(sap_parent_ok=False), sap="37241503")["Result"] != simple.EXPLAINED
+
+
+# ---------------------------------------------------------------- oil: same grade, different part numbers (jacob 2026-12-18)
+
+def _oil_table(sap_qty="4.5", two_sap=False):
+    tree = [(1, "793-5101-55", "OIL,SOLEST 31HE,55GAL,BSE32, 55GAL DRUM", "", 1.06, "GA", {}),
+            (1, "790900-01", "SCR,HEX", "", 1, "EA", {})]
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=tree), model=MODEL)
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    rows = [("91511025", "Refrigerator oil BSE 32 Tank", sap_qty, "L", ""), ("79090001", "Screw", "1", "PC", "")]
+    if two_sap:
+        rows.insert(1, ("91511026", "Refrigerator oil BSE 32 Drum", "1", "L", ""))
+    s = load_sap_rawdata(pd.DataFrame([[f"{(i + 1) * 10:04d}", *r[:4], "L", r[4]] for i, r in enumerate(rows)],
+                                      columns=cols), source_name="BOM_6010_100099918_20261218.xlsx")
+    return simple.build(run_comparison(m, s), m, s)
+
+
+def test_oils_pair_on_grade_and_show_both_quantities():
+    r = _row(_oil_table(), "793-5101-55", "91511025")
+    assert r["Result"] == simple.EXPLAINED and "Same oil (BSE32)" in r["Reason"]
+    assert "Macola 1.06 GA; SAP 4.5 L" in r["Reason"] and "4.01 L" in r["Reason"]
+
+
+def test_oil_far_apart_is_check_and_several_candidates_are_not_paired():
+    assert _row(_oil_table("9"), "793-5101-55", "91511025")["Result"] == simple.CHECK
+    t = _oil_table(two_sap=True)
+    assert (t[t["Macola number"] == "793-5101-55"]["SAP number"] == "").all()
+    assert "Possible oil match" in _row(t, "793-5101-55")["Reason"]
