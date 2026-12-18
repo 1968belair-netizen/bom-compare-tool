@@ -941,8 +941,13 @@ def detect_other_model(macola, sap, equivalences=(), vocab: parttypes.Vocabulary
     master = getattr(sap, "format", "") == "CS12" or hdr.get("format", "") == "CS12"
     m_lines = getattr(macola, "lines", None)
     descriptions = list(m_lines["description"]) if m_lines is not None and not m_lines.empty else None
+    groups = None
+    if m_lines is not None and not m_lines.empty:  # active Macola groups on this BOM (named for their models)
+        g = m_lines[m_lines["has_children"].astype(bool) & ~m_lines["is_inactive"].astype(bool)]
+        groups = list(g["description"])
     return order_issues.find_other_model_phantoms(
         sap.lines, own, items=getattr(sap, "items", None), macola_descriptions=descriptions,
+        macola_group_descriptions=groups,
         master_bom=master, vocab=vocab or parttypes.default(),
         macola_parts=set(m_lines["part"].astype(str)) if m_lines is not None and not m_lines.empty else None)
 

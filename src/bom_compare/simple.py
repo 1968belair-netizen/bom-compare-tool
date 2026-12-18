@@ -1070,6 +1070,10 @@ def _sap_descendants(rows: list, s_line) -> list:
     return out
 
 
+def _model_set(text) -> frozenset:
+    return frozenset(k for k, _ in order_issues.model_keys(str(text or ""), True))
+
+
 def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> list:
     """Pair a Macola-only and a SAP-only line (labels, groups ...) whose descriptions are the same, e.g.
     Macola 996-0001-01 and SAP 500070639 'LBL,TORQUE,TERM,...', or the Macola group 099-0021-02 and SAP
@@ -1086,7 +1090,13 @@ def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> lis
                 continue
             score = similarity(m.m["description"], s_.s["description"])
             if score < DESC_MATCH_MIN:
-                continue
+                # two groups named for the same models (jacob 2026-12-18: 'GRP,HSG,CE3,4DE-5/4DE-7' and 'Housing
+                # 4DE-5 / 4DE-7') are proposed as one, at the lowest accepted score
+                same_models = _model_set(m.m["description"])
+                if not (same_models and same_models == _model_set(s_.s["description"])
+                        and (m.is_group() or s_.is_group() or bool(s_.s["is_phantom"]))):
+                    continue
+                score = DESC_MATCH_MIN
             eq = abs(_qty(m.m) - _qty(s_.s)) <= 1e-9
             cand.append((round(score, 3), eq, _same_place(rows, m.m, s_.s), -i, -j, i, j))
     cand.sort(reverse=True)
@@ -1105,12 +1115,18 @@ def _rule_same_description(rows: list, vocab, pkg_keys: set, links: list) -> lis
         rows[end:end] = kids
         links.append((m.key("Macola"), m.key("SAP")))
         alike = "identical descriptions" if score >= 0.999 else f"descriptions {score:.0%} alike"
+        if _model_set(m.m["description"]) == _model_set(m.s["description"]) and similarity(
+                m.m["description"], m.s["description"]) < DESC_MATCH_MIN:
+            alike = "both are named for the same models (" + ", ".join(sorted(_model_set(m.m["description"]))) + ")"
         what = "Groups" if m.is_group() or bool(m.s["has_children"]) else "Parts"
         m.status, m.result = "", CHECK
         m.reason = (f"Proposed match, confirm: {alike} (Macola {_given(m.m)}, SAP {_given(m.s)}). "
                     f"{what} paired by description; the numbers differ.")
         if not eq:
             m.reason += f" Quantities differ (Macola {_qty(m.m):g}, SAP {_qty(m.s):g})."
+        if not kids and bool(m.s.get("is_phantom", False)):  # jacob 2026-12-18: housing phantom exported empty
+            m.reason += (f" SAP phantom {_given(m.s)} has no parts on this production order, so SAP issues none of "
+                         f"the Macola group's parts; check the phantom's contents and selection rule on the master BOM.")
         if _is_packaging(m.m, vocab, pkg_keys) or _is_packaging(m.s, vocab, pkg_keys):
             m.reason += " " + PACKAGING_NOTE
     return rows
