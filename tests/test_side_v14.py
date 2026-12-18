@@ -1,6 +1,7 @@
 """0.9.14 Side by side clarifications (jacob 2026-12-14) on a synthetic pair. Synthetic data only."""
 
 import pytest
+from openpyxl.utils import get_column_letter
 from openpyxl import load_workbook
 
 import side_rows_v14 as f
@@ -102,6 +103,8 @@ def test_every_line_once_and_reman_rows_fold_in_the_workbook(table, tmp_path):
     ws = wb[simple.SHEET]
     head = [c.value for c in ws[2]]
     assert head[simple.NM - 1] == "Macola parent" and head[2 * simple.NM - 1] == "SAP parent"
+    assert ws.column_dimensions["F"].hidden  # Macola parent: present but hidden by default
+    assert not ws.column_dimensions[get_column_letter(2 * simple.NM)].hidden  # SAP parent visible
     folded = [r for r in range(3, ws.max_row + 1) if ws.row_dimensions[r].outline_level == 1]
     assert len(folded) == 4
     summ = {r[0]: r[1] for r in wb[simple.SUMMARY].iter_rows(values_only=True) if r[0]}
