@@ -193,3 +193,38 @@ def test_module_in_own_phantom_and_in_box_phantom_green_box_copy_check():
     box = t[t["Macola number"] == "347035-03"].iloc[0]
     assert box["Result"] == simple.CHECK
     assert "remove it from 34350260 on the master BOM" in box["Reason"] and "30809416" in box["Reason"]
+
+
+# ---------------------------------------------------------------- SAP on the replacement; new number not in Macola
+
+def _gasket_table(sap_qty="1", sap_parent_ok=True):
+    tree = [
+        (1, "318007-18", "GRP,PLT,BTM,SIM", "", 1, "EA", _G),
+        (2, "372415-01", "USE UP STCK,RPLCD BY 372415-03 GSKT,BTM PLT", "", 1, "EA", _OFF),
+        (2, "372415-02", "OBS-REPLACED BY 372415-03 GSKT,BTM PLT,MTL", "", 1, "EA", _OFF),
+        (2, "362003-01", "STRNR,OIL", "", 1, "EA", {}),
+        (1, "318008-18", "GRP,OTHER", "", 1, "EA", _G),
+        (2, "362004-01", "SPRG", "", 1, "EA", {}),
+    ]
+    m = load_macola_frame(syn.macola_query_result(model=MODEL, tree=tree), model=MODEL)
+    cols = ["BOM Item", "Material", "Material Description", "Requirement Quantity", "Base Unit of Measure",
+            "Item Category", "Phantom item"]
+    rows = [("31800718", "Bottom plate", "1", "PC", "X"), ("36200301", "Oil filter", "1", "PC", ""),
+            ("37241503", "Flat gasket K|5+6", sap_qty, "PC", ""),
+            ("31800818", "Other", "1", "PC", "X"), ("36200401", "Spring", "1", "PC", "")]
+    if not sap_parent_ok:  # the gasket sits under the other group instead
+        rows = [rows[0], rows[1], rows[3], rows[4], rows[2]]
+    s = load_sap_rawdata(pd.DataFrame([[f"{(i + 1) * 10:04d}", *r[:4], "L", r[4]] for i, r in enumerate(rows)],
+                                      columns=cols), source_name="BOM_6010_100099918_20261218.xlsx")
+    return simple.build(run_comparison(m, s), m, s)
+
+
+def test_sap_on_replacement_of_two_inactive_macola_lines_is_green():
+    r = _row(_gasket_table(), sap="37241503")
+    assert r["Result"] == simple.EXPLAINED
+    assert "372415-01 and 372415-02 are replaced by 372415-03" in r["Reason"] and "SAP is correct" in r["Reason"]
+
+
+def test_replacement_stays_orange_when_quantity_or_parent_differs():
+    assert _row(_gasket_table("5"), sap="37241503")["Result"] != simple.EXPLAINED
+    assert _row(_gasket_table(sap_parent_ok=False), sap="37241503")["Result"] != simple.EXPLAINED

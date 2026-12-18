@@ -419,6 +419,46 @@ def _rule_inactive_replacement(rows: list, macola_all: pd.DataFrame) -> list:
     return rows
 
 
+def _rule_inactive_replaced_by_sap(rows: list, macola_all: pd.DataFrame) -> list:
+    """SAP already uses the number that inactive Macola lines say replaced them ('RPLCD BY', 'REPLACED BY',
+    'OBS-REPLACED BY'), and the new number is not on the Macola BOM at all (jacob 2026-12-18: gasket 37241503 =
+    372415-03, old lines 372415-01 and -02 under the same plate). SAP is correct. Green when the old lines sit under
+    the parent that is paired with SAP's parent and the quantity equals one old line or the sum of them."""
+    s_row = {int(r.s["line_id"]): r for r in rows if r.s is not None}
+    m_row = {int(r.m["line_id"]): r for r in rows if r.m is not None}
+    olds = []
+    for _, m in macola_all.iterrows():
+        if bool(m["is_inactive"]):
+            for new in parttypes.obsolete_note(m["description"]).replaced_by:
+                olds.append((m, new))
+    for r in rows:
+        if r.s is None or r.m is not None or r.is_group() or r.result not in (DIFFERENT, CHECK):
+            continue
+        sparent = s_row.get(_parent(r.s)) if _parent(r.s) is not None else None
+        if sparent is None:
+            continue
+        hits = {}
+        for m, new in olds:
+            if r.key("SAP") not in parttypes.replacement_keys(new):
+                continue
+            mp = m_row.get(_parent(m)) if _parent(m) is not None else None
+            if mp is sparent:
+                hits[_given(m)] = (m, new)
+        if not hits:
+            continue
+        qtys = [_qty(m) for m, _ in hits.values()]
+        if not any(abs(q - _qty(r.s)) <= 1e-9 for q in qtys + [sum(qtys)]):
+            continue
+        names = sorted(hits)
+        new = next(iter(hits.values()))[1]
+        listed = f"{names[0]}" if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        r.result = EXPLAINED
+        r.reason = (f"Number change: Macola's obsolete {listed} {'is' if len(names) == 1 else 'are'} replaced by "
+                    f"{new}; SAP already uses it ({_given(r.s)}). SAP is correct. Acceptable.")
+        r.notes = []
+    return rows
+
+
 def _rule_obsolete(rows: list, macola_all: pd.DataFrame) -> list:
     for old, new, source in _replacements(macola_all):
         old_keys = parttypes.replacement_keys(old)
@@ -1306,6 +1346,7 @@ def build(run, macola, sap) -> pd.DataFrame:
     rows = _rule_use_up_stock(rows, m_lines)
     rows = _rule_obsolete(rows, m_lines)
     rows = _rule_inactive_replacement(rows, m_lines)
+    rows = _rule_inactive_replaced_by_sap(rows, m_lines)
     rows = _rule_repair(rows, reps)
     rows = _rule_motor(rows)
     rows = _rule_headers(rows)
