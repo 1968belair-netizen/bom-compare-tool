@@ -266,7 +266,8 @@ def base_load_change(info: dict) -> str:
 
 
 def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, macola_descriptions=None,
-                              master_bom: bool = False, vocab=None, macola_parts=None) -> list[OtherModelPhantom]:
+                              master_bom: bool = False, vocab=None, macola_parts=None,
+                              macola_group_descriptions=None) -> list[OtherModelPhantom]:
     """Top-most SAP groups naming only other models (and, on a master BOM, this model's variant
     groups), with every line under them.
 
@@ -290,11 +291,18 @@ def find_other_model_phantoms(sap_lines: pd.DataFrame, own: set, *, items=None, 
     info = _item_info(items)
     own_first = sorted(own)[0]
     on_macola = {str(k) for k in (macola_parts or ())}
+    # jacob 2026-12-18 (4DES-7): a SAP group named 'Housing 4DE-5 / 4DE-7' is this model's housing when a Macola
+    # line on this BOM is named for the same models ('GRP,HSG,CE3,4DE-5/4DE-7'): never classified as another model
+    macola_model_sets = {frozenset(k for k, _ in model_keys(d, requires_digit(own)))
+                         for d in (macola_group_descriptions or ())} - {frozenset()}
     base = base_load_change(info) if master_bom else ""
 
     def kept(r) -> bool:
         """True when this group is never classified (same group on Macola, or from the original load)."""
         if str(r["part"]) in on_macola:
+            return True
+        keys = frozenset(k for k, _ in model_keys(r["description"], requires_digit(own)))
+        if keys and keys in macola_model_sets and not (keys & own) and not model_ranges(r["description"]):
             return True
         return bool(base) and info.get(int(r["line_id"]), ("", "", False))[0] == base
 
