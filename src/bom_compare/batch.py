@@ -75,11 +75,6 @@ def parse_name(path) -> tuple[str, str]:
     return normalize_part(m.group("zmav"), strip_leading_zeros=True), m.group("model").strip().upper()
 
 
-def output_name(zmav: str, model: str, stamp: str) -> str:
-    safe = lambda t: re.sub(r"[^A-Za-z0-9._-]+", "-", str(t or "")).strip("-")  # noqa: E731
-    return "_".join(x for x in (safe(zmav), safe(model) or "BOM", "vs_SAP", stamp) if x) + ".xlsx"
-
-
 def list_exports(folder: Path) -> list[tuple[Path, str]]:
     """[(file, reason it is skipped or "")], every .xlsx/.xlsm in the folder (not Excel's ~$ lock files)."""
     from openpyxl import load_workbook
@@ -137,6 +132,7 @@ def _live_loader():
 
 def run_batch(opts: BatchOptions) -> BatchResult:
     from . import model_list as ml_mod
+    from . import pipeline
     from .pipeline import PipelineError, RunOptions, load_sap_any, parse_date, run_full
 
     say = opts.progress or (lambda _m: None)
@@ -186,7 +182,7 @@ def run_batch(opts: BatchOptions) -> BatchResult:
             say(f"[{n}/{len(files)}] {f.name}")
             try:
                 _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of, opts, say,
-                     RunOptions, load_sap_any, run_full)
+                     RunOptions, load_sap_any, run_full, pipeline)
             except Exception as e:  # noqa: BLE001 - one file never stops the batch
                 row.status = ERROR
                 row.notes.append(_short(e))
@@ -211,7 +207,7 @@ def _short(e: BaseException) -> str:
 
 
 def _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of, opts, say,
-         RunOptions, load_sap_any, run_full) -> None:
+         RunOptions, load_sap_any, run_full, pipeline) -> None:
     row.zmav_name, name_model = parse_name(f)
     if skip:
         row.status = SKIPPED
@@ -253,10 +249,10 @@ def _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of
     if not model:
         row.status = NOT_MATCHED
         return
-    out = out_folder / output_name(row.zmav, model, stamp)
-    n = 2
+    out = out_folder / pipeline.output_name(model, row.zmav)  # BOM_compare_<model>_<ZMAV>_<date>_<time>.xlsx
+    base, n = out, 2
     while out.exists():  # two files for the same pair: keep both
-        out = out.with_name(f"{output_name(row.zmav, model, stamp)[:-5]}_{n}.xlsx")
+        out = base.with_name(f"{base.stem}_{n}.xlsx")
         n += 1
     kwargs = {"tolerance": opts.tolerance} if opts.tolerance else {}
     result = run_full(RunOptions(
