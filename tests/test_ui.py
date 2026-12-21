@@ -91,7 +91,7 @@ def test_build_options_file_source(files, tmp_path):
     assert opts.sap_file == sap and opts.macola_file == mac and opts.live_model is None
     assert opts.as_of == dt.date(2026, 11, 30)
     assert opts.order_qty == 2.5
-    assert opts.out == tmp_path / "out" / f"BOM_compare_{syn.MACOLA_MODEL}_20261203_103000.xlsx"
+    assert opts.out == tmp_path / "out"  # the pipeline adds the file name
 
 
 def test_blank_as_of_means_today(files, tmp_path):

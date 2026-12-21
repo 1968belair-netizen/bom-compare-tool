@@ -7,7 +7,7 @@ Steps: load Macola (live read-only SQL or a saved query result) -> load the SAP
 export -> read the previous report's editable sheets (Unit map, Cross-reference,
 Overrides) -> Layer 1 + Layer 2 (when built) -> no-silent-drops check -> Excel.
 
-Output (jacob 2026-12-04): the Corrections workbook "<model>_CORRECTIONS_<date>.xlsx" (corrections.py),
+Output (jacob 2026-12-04): the Corrections workbook "<model>_<SAP material>_CORRECTIONS_<date>.xlsx" (corrections.py),
 and with output "both" also the Details workbook (today's report, at `out`). With "Corrections only" the
 Details workbook is still written, to a temporary folder, so the line check (plan 9.4.4) runs on it, and
 then deleted. No subprocess is used anywhere.
@@ -208,7 +208,7 @@ def run_full(opts: RunOptions) -> RunResult:
     except corrections.CorrectionsError as e:
         raise PipelineError(f"Corrections check failed, a difference is not explained exactly once: {e}") from e
 
-    out = output_path(opts.out, model, sap.header)
+    out = output_path(opts.out, model, sap.header, opts.configured_material, say)
     both = opts.output == corrections.OUTPUT_BOTH
     tmp = None
     if both:
@@ -232,7 +232,7 @@ def run_full(opts: RunOptions) -> RunResult:
     finally:
         if tmp is not None:
             tmp.cleanup()
-    corr_path = corrections_path(out, model)
+    corr_path = corrections_path(out, model, sap_material_for_name(sap.header, opts.configured_material))
     _family_view(corr, Path(opts.family_folder) if opts.family_folder else corr_path.parent, model,
                  model_context.get("family", ""), say)
     say(f"Writing {corr_path.name} ...")
@@ -251,7 +251,7 @@ def _side_output(opts, result, macola, sap, model: str, say) -> RunResult:
     folder for the line check (plan 9.4.4), then deleted; the simple table has its own every-line check."""
     import tempfile
 
-    out = output_path(opts.out, model, sap.header)
+    out = output_path(opts.out, model, sap.header, opts.configured_material, say)
     with tempfile.TemporaryDirectory(prefix="bomcompare_") as tmp:
         say("Writing the details for the line check ...")
         details = write_workbook(result, Path(tmp) / out.name)
@@ -297,9 +297,9 @@ def _family_view(corr, folder: Path, model: str, family_name: str, say) -> None:
                         + f" This model: {model} (family {family_name or 'not known'}).")
 
 
-def corrections_path(out: Path, model: str) -> Path:
-    """<model>_CORRECTIONS_<date>.xlsx next to the Details workbook; a time is added if that name is taken."""
-    path = out.parent / corrections.file_name(model)
+def corrections_path(out: Path, model: str, material: str = "") -> Path:
+    """<model>_<SAP material>_CORRECTIONS_<date>.xlsx next to the Details workbook; a time is added if that name is taken."""
+    path = out.parent / corrections.file_name(model, material=material)
     if path.exists():
         path = path.with_name(f"{path.stem}_{_dt.datetime.now().strftime('%H%M%S')}.xlsx")
     return path
@@ -477,15 +477,30 @@ def parse_date(value) -> _dt.date:
     raise PipelineError(f"As-of date '{text}' not understood. Use YYYY-MM-DD, e.g. 2026-12-03.")
 
 
-def output_path(out, model: str, sap_header: dict) -> Path:
-    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
-    material = sap_header.get("file_material", "") or ""
-    name = "_".join(x for x in (_safe(model) or "BOM", "vs_SAP", _safe(material), stamp) if x) + ".xlsx"
+NO_ZMAV = "NOZMAV"
+
+
+def sap_material_for_name(sap_header: dict, fallback: str = "") -> str:
+    """The SAP variant (ZMAV) material shown in Run info; empty when it can't be determined."""
+    return (sap_header.get("file_material", "") or sap_header.get("material", "") or fallback or "").strip()
+
+
+def output_name(model: str, material: str, now=None) -> str:
+    """BOM_compare_<Macola model>_<SAP material>_<date>_<time>.xlsx (jacob 2026-12-18); NOZMAV when unknown."""
+    stamp = (now or _dt.datetime.now()).strftime("%Y%m%d_%H%M%S")
+    return f"BOM_compare_{_safe(model) or 'NOMODEL'}_{_safe(material) or NO_ZMAV}_{stamp}.xlsx"
+
+
+def output_path(out, model: str, sap_header: dict, fallback_material: str = "", say=None) -> Path:
+    material = sap_material_for_name(sap_header, fallback_material)
+    if not material and say:
+        say(f"WARNING: the SAP material (ZMAV) could not be determined; the file name uses {NO_ZMAV}.")
+    name = output_name(model, material)
     if out is None:
         return DEFAULT_OUTPUT_DIR / name
     out = Path(out)
     if out.suffix.lower() == ".xlsx":
-        return out
+        return out  # a file name given on purpose is kept as given
     return out / name  # a folder
 
 
