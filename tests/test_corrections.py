@@ -66,7 +66,7 @@ def test_every_difference_explained_exactly_once(tmp_path):
 def test_corrections_workbook_layout(tmp_path):
     res = _run(tmp_path, output="corrections")
     path = res.corrections_path
-    assert path == res.path and path.name == f"{rg.MODEL}_CORRECTIONS_{path.name.split('_')[-1]}"
+    assert path == res.path and path.name.startswith(f"{rg.MODEL}_") and "_CORRECTIONS_" in path.name
     assert res.details_path is None
     assert sorted(x.name for x in path.parent.iterdir()) == [path.name]  # Corrections only
     wb = load_workbook(path)

@@ -1,5 +1,6 @@
 import datetime as dt
 
+import re
 import pandas as pd
 import pytest
 from openpyxl import load_workbook
@@ -31,7 +32,19 @@ def test_model_from_sap_file_name_and_default_name(files, tmp_path):
     res = run_full(RunOptions(sap_file=sap_path, macola_file=mac_path, out=tmp_path))
     assert res.run.summary["model"] == syn.MACOLA_MODEL
     assert res.path.parent == tmp_path
-    assert res.path.name.startswith(f"{syn.MACOLA_MODEL}_vs_SAP_900000100_")
+    assert res.path.name.startswith(f"BOM_compare_{syn.MACOLA_MODEL}_900000100_")
+    assert re.fullmatch(r"BOM_compare_.+_900000100_\d{8}_\d{6}\.xlsx", res.path.name)
+
+
+def test_output_name_placeholder_and_windows_safe():
+    from bom_compare.pipeline import output_name, output_path
+    assert output_name("4FE-28-5PU-1Y", "100035061").startswith("BOM_compare_4FE-28-5PU-1Y_100035061_")
+    n = output_name('4FE/28:5?', "")
+    assert "NOZMAV" in n and not any(c in n for c in '/:?*"<>|\\ ')
+    seen = []
+    p = output_path(None, "M1", {}, "", seen.append)
+    assert "NOZMAV" in p.name and seen and "WARNING" in seen[0]
+    assert output_path(None, "M1", {"file_material": "100036126"}).name.startswith("BOM_compare_M1_100036126_")
 
 
 def test_progress_messages(files, tmp_path):

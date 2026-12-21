@@ -32,7 +32,7 @@ def test_cli_default_writes_side_by_side_only(tmp_path, capsys):
                  "--out", str(folder)]) == 0
     printed = capsys.readouterr().out
     written = sorted(x.name for x in folder.iterdir())
-    assert len(written) == 1 and "_vs_SAP_" in written[0] and "Line check SAP: OK" in printed
+    assert len(written) == 1 and written[0].startswith("BOM_compare_") and "_900000100_" in written[0] and "Line check SAP: OK" in printed
     from openpyxl import load_workbook
     assert load_workbook(folder / written[0]).sheetnames == ["Summary", "Side by side"]
 

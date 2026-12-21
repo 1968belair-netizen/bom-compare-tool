@@ -1408,10 +1408,11 @@ EVIDENCE_WIDTHS = {"Correction #": 11, "Part number": 16, "Description": 34, "Ma
                    "SAP qty": 11, "SAP unit": 9, "SAP path": 50, "Change number": 16, "Difference": 40}
 
 
-def file_name(model: str, today: _dt.date | None = None) -> str:
+def file_name(model: str, today: _dt.date | None = None, material: str = "NOZMAV") -> str:
     import re
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(model or "")).strip("-") or "BOM"
-    return f"{safe}_CORRECTIONS_{(today or _dt.date.today()).strftime('%Y-%m-%d')}.xlsx"
+    mat = re.sub(r"[^A-Za-z0-9._-]+", "-", str(material or "")).strip("-") or "NOZMAV"
+    return f"{safe}_{mat}_CORRECTIONS_{(today or _dt.date.today()).strftime('%Y-%m-%d')}.xlsx"
 
 
 def write_workbook(corr: Corrections, path) -> Path:
