@@ -162,13 +162,13 @@ class BomCompareForm(ttk.Frame):
         self._labeled(row, "SAP export (.xlsx) or folder", self.sap_file, browse=lambda: self._pick_file(
             self.sap_file, "SAP export", [("Excel", "*.xlsx *.xlsm")]))
         # bulk mode: a folder named <ZMAV>_<Macola model>.xlsx files; compared with live Macola
-        bulk = ttk.Frame(self)
-        bulk.grid(row=row, column=3, sticky="w", padx=(0, 6), pady=3)
-        ttk.Button(bulk, text="Folder...", command=self._pick_sap_folder).grid(row=0, column=0, sticky="w")
-        ttk.Button(bulk, textvariable=self.only_button, command=self._edit_only_list).grid(
-            row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Button(self, text="Folder...", command=self._pick_sap_folder).grid(row=row, column=3, sticky="w",
+                                                                              padx=(0, 6), pady=3)
         row += 1
         self._labeled(row, "As-of date (YYYY-MM-DD)", self.as_of, browse=None, width=14)
+        # folder mode: limit the run to a pasted list. Beside the date, so the form stays as narrow as before
+        ttk.Button(self, textvariable=self.only_button, command=self._edit_only_list).grid(
+            row=row, column=2, columnspan=2, sticky="w", **PAD)
         row += 1
         self._labeled(row, "Previous report (optional)", self.previous, browse=lambda: self._pick_file(
             self.previous, "Previous report (cross-reference, overrides, unit map)", [("Excel", "*.xlsx *.xlsm")]))
@@ -261,7 +261,7 @@ class BomCompareForm(ttk.Frame):
 
     def _refresh_only_button(self):
         n = len(batch_mod.parse_only(self.only_text))
-        self.only_button.set(f"Limited to {n} items..." if n else "Limit to list...")
+        self.only_button.set(f"Limited: {n} items" if n else "Limit to list...")
 
     def _edit_only_list(self):
         """Small window: paste a column from Excel, one ZMAV or Macola model per line. Empty = whole folder."""
