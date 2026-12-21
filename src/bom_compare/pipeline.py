@@ -66,6 +66,8 @@ class RunOptions:
     model_list: Path | str | None = None  # Macola model -> SAP material list; None = setting / newest in the local folder
     master_file: Path | str | None = None  # CS12 of the master (KMAT) with Assignment number (v0.9.9)
     family_folder: Path | str | None = None  # other models' Corrections workbooks; None = the output folder
+    # batch mode: (model, as_of) -> (MacolaBom, Run info rows), so one Macola connection serves every file
+    macola_loader: Callable | None = None
 
 
 @dataclass
@@ -76,6 +78,7 @@ class RunResult:
     details_path: Path | None = None
     corrections: corrections.Corrections | None = None
     side_path: Path | None = None  # the simple Side by side workbook (output "side")
+    counts: dict | None = None  # Different / Check / Explained / Match ... (output "side")
 
 
 def run(opts: RunOptions) -> Path:
@@ -112,7 +115,7 @@ def run_full(opts: RunOptions) -> RunResult:
     say("Reading Macola ...")
     extra_info = []
     if opts.live_model:
-        macola, settings = _load_live(opts.live_model, as_of)
+        macola, settings = (opts.macola_loader or _load_live)(opts.live_model, as_of)
         extra_info.append(("Macola source", f"Live read-only SQL, model {opts.live_model}"))
         extra_info += settings
     else:
@@ -278,7 +281,7 @@ def _side_output(opts, result, macola, sap, model: str, say) -> RunResult:
     say(f"{n[simple.DIFFERENT]} Different, {n[simple.CHECK]} Check, {n[simple.EXPLAINED]} Explained, "
         f"{n[simple.SAME]} Match.")
     say("Done.")
-    return RunResult(path=out, run=result, side_path=out)
+    return RunResult(path=out, run=result, side_path=out, counts=n)
 
 
 def _family_view(corr, folder: Path, model: str, family_name: str, say) -> None:

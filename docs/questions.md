@@ -44,3 +44,17 @@ on the master BOM.
 **Recommended: (a) first**, then (b) once (a) is validated on a real pair of exports.
 
 ## Laptop thread
+
+## F. Bulk folder mode (jacob 2026-12-21)
+
+**F1. When the file name model and the model list disagree.** The file name is typed by hand, the list is a migration
+file. Options: (a) the file name wins when Macola has a BOM for it, and the list's model is shown as a note;
+(b) the list wins; (c) flag as Not matched. **Recommended: (a)** (built). The ZMAV is the opposite: the export's own
+RawHeader wins over the typed name, and a mismatch is noted.
+
+**F2. "Use -0DH model" lines on the schedule sheet.** Options: (a) note only on the Batch summary; (b) compare against
+the replacement model automatically. **Recommended: (a)** (built): those lines say which Macola model replaces an
+old one; a person should confirm before the swap changes what is compared.
+
+**F3. Folder mode needs live Macola** (the form's Macola choice is ignored in folder mode). A saved Macola file can't
+serve many models. Recommended: keep as is.

@@ -70,6 +70,22 @@ def safe_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "model"
 
 
+def is_batch(v: FormValues) -> bool:
+    """The SAP box holds a folder: bulk mode (live Macola, one comparison per export)."""
+    text = (v.sap_file or "").strip()
+    return bool(text) and Path(text).is_dir()
+
+
+def build_batch_options(v: FormValues):
+    from bom_compare.batch import BatchOptions
+    folder = Path(v.sap_file.strip())
+    if not folder.is_dir():
+        raise InputError(f"The folder of SAP exports was not found: {folder}")
+    out = Path(v.out_folder.strip()) if v.out_folder.strip() else default_out_folder()
+    as_of = parse_date(v.as_of) if v.as_of.strip() else None
+    return BatchOptions(folder=folder, out=out, as_of=as_of)
+
+
 def build_options(v: FormValues, now: _dt.datetime | None = None):
     """Check the form and return a backend.RunOptions. Raises InputError with a plain message."""
     sap = _existing_file(v.sap_file, "SAP export file", (".xlsx", ".xlsm"))
