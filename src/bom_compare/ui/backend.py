@@ -24,5 +24,10 @@ def run(opts: RunOptions) -> Path:
     return Path(pipeline.run(opts))
 
 
+def run_batch(opts):
+    from bom_compare import batch
+    return batch.run_batch(opts)
+
+
 def search_models(prefix: str) -> list[tuple[str, str]]:
     return [(str(n), str(d)) for n, d in pipeline.search_models(prefix)]

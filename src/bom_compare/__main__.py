@@ -10,6 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .batch import BatchOptions, run_batch
 from .pipeline import PipelineError, RunOptions, TwoDateOptions, run_full, run_two_dates, search_models
 from .report import NoSilentDropsError
 from .corrections import OUTPUT_BOTH, OUTPUT_CORRECTIONS, OUTPUT_SIDE
@@ -25,6 +26,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--sap", type=Path,
                    help="SAP export: production order (.xlsx with a RawData sheet) or a CS12 multilevel BOM")
+    p.add_argument("--sap-folder", type=Path, metavar="FOLDER",
+                   help="Bulk mode: a folder of production-order exports named <ZMAV>_<Macola model>.xlsx; each is "
+                        "compared with live Macola (read-only) and a Batch summary workbook is written at --out")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--macola", type=Path, help="Macola query result saved as .csv or .xlsx")
     src.add_argument("--live-model", metavar="MODEL",
@@ -94,8 +98,15 @@ def main(argv=None) -> int:
                     print(f"{label}: {value}")
             print(f"Findings: {len(cmp.findings)}; lines ended/added/changed: {len(cmp.differences)}")
             return EXIT_OK
+        if args.sap_folder:
+            if args.sap or args.macola or args.live_model:
+                parser.error("--sap-folder is used on its own (Macola is read live); drop --sap/--macola/--live-model")
+            res = run_batch(BatchOptions(folder=args.sap_folder, out=args.out, as_of=args.as_of,
+                                         model_list=args.model_list, tolerance=args.tolerance, progress=print))
+            print(f"Wrote {res.summary_path}")
+            return EXIT_OK
         if not args.sap:
-            parser.error("--sap is required")
+            parser.error("--sap is required (or --sap-folder for a folder of exports)")
         if not (args.macola or args.live_model):
             parser.error("give --macola FILE or --live-model MODEL")
         result = run_full(RunOptions(

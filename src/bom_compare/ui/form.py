@@ -154,8 +154,11 @@ class BomCompareForm(ttk.Frame):
         row += 1
 
         row = self._step(row, "STEP 2: Choose the SAP export and options")
-        self._labeled(row, "SAP export (.xlsx)", self.sap_file, browse=lambda: self._pick_file(
+        self._labeled(row, "SAP export (.xlsx) or folder", self.sap_file, browse=lambda: self._pick_file(
             self.sap_file, "SAP export", [("Excel", "*.xlsx *.xlsm")]))
+        # bulk mode: a folder named <ZMAV>_<Macola model>.xlsx files; compared with live Macola
+        ttk.Button(self, text="Folder...", command=self._pick_sap_folder).grid(row=row, column=3, sticky="w",
+                                                                              padx=(0, 6), pady=3)
         row += 1
         self._labeled(row, "As-of date (YYYY-MM-DD)", self.as_of, browse=None, width=14)
         row += 1
@@ -242,6 +245,12 @@ class BomCompareForm(ttk.Frame):
         if path:
             var.set(path)
 
+    def _pick_sap_folder(self):
+        path = filedialog.askdirectory(title="Folder of SAP exports (<ZMAV>_<Macola model>.xlsx)", mustexist=True)
+        if path:
+            self.sap_file.set(path)
+            self.status.set("Folder mode: every export is compared with live Macola. Click Compare.")
+
     def _pick_folder(self):
         path = filedialog.askdirectory(title="Output folder", mustexist=False)
         if path:
@@ -311,8 +320,11 @@ class BomCompareForm(ttk.Frame):
     def on_compare(self):
         if self.worker.busy:
             return
+        values = self.values()
+        if controller.is_batch(values):
+            return self._on_batch(values)
         try:
-            opts = controller.build_options(self.values())
+            opts = controller.build_options(values)
         except controller.InputError as exc:
             self.status.set(str(exc))
             return
@@ -324,6 +336,20 @@ class BomCompareForm(ttk.Frame):
         self._busy(True, "Comparing... this can take a minute.")
         controller.attach_progress(opts, self.worker.progress)
         self.worker.start(backend.run, opts)
+        self.after(POLL_MS, self._poll)
+
+    def _on_batch(self, values):
+        try:
+            opts = controller.build_batch_options(values)
+        except controller.InputError as exc:
+            self.status.set(str(exc))
+            return
+        self._job = "compare"
+        log.info("Batch: folder=%s out=%s as_of=%s", opts.folder, opts.out, opts.as_of)
+        self._set_details("")
+        self._busy(True, "Batch: comparing every export in the folder... this takes a while.")
+        opts.progress = self.worker.progress
+        self.worker.start(backend.run_batch, opts)
         self.after(POLL_MS, self._poll)
 
     def on_open_folder(self):
@@ -357,11 +383,19 @@ class BomCompareForm(ttk.Frame):
             self._busy(False, f"{len(self._models)} model(s) found. Pick one, then Compare."
                        if self._models else "No models found for that prefix.")
         else:
-            self._last_output = Path(msg.payload)
+            batch = getattr(msg.payload, "summary_path", None)
+            self._last_output = Path(batch) if batch else Path(msg.payload)
             log.info("Compare done: %s", self._last_output)
             self.b_open.configure(state="normal")
-            self._busy(False, f"Done. Report: {self._last_output}")
-            self._set_details(f"Wrote {self._last_output}")
+            if batch:
+                r = msg.payload
+                text = (f"{r.count('Done')} compared, {r.count('Not matched')} not matched, "
+                        f"{r.count('Skipped')} skipped, {r.count('Error')} errors.")
+                self._busy(False, f"Batch done. {text}")
+                self._set_details(f"{text}\nBatch summary: {self._last_output}")
+            else:
+                self._busy(False, f"Done. Report: {self._last_output}")
+                self._set_details(f"Wrote {self._last_output}")
 
 
 def launch() -> None:
