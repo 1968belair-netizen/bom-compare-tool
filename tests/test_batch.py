@@ -143,3 +143,92 @@ def test_cli_folder_option_and_form_detection(tmp_path, monkeypatch, capsys):
     v = controller.FormValues(sap_file=str(f))
     assert controller.is_batch(v) and not controller.is_batch(controller.FormValues(sap_file=str(f / "x.xlsx")))
     assert controller.build_batch_options(v).folder == f
+
+
+# ---------------------------------------------------------------- pasted list ("Limit to list")
+
+def test_entry_key_shapes():
+    k = batch.entry_key
+    assert k(" 4pe-12-2nu-1d ") == k("4PE 12 2NU 1D") == "4PE122NU1D"
+    assert k("2DME-5-4SU-0K") != k("2DME-5-4SU-00")  # a K suffix is never stripped
+    assert k("2N.2Q") == "2N.2Q" and k("S4G-12.2Y-2NU") == "S4G12.2Y2NU"  # dots stay
+    assert k("000000000100034662") == k("100034662") == "100034662"
+    assert k("4NFCY") == "4NFCY" and k("MCI-024-01") == "MCI02401"
+    assert k("2DME-5-4SU-00") == "2DME54SU00"  # trailing zeros of a model stay
+
+
+def test_parse_only_ignores_blanks_and_duplicates():
+    text = "2N.2Q\n\n  \n2n.2q\n4NFCY\t extra\r\n100034662\n000000000100034662\n"
+    assert batch.parse_only(text) == ["2N.2Q", "4NFCY", "100034662"]
+    assert batch.parse_only(None) == [] and batch.parse_only("") == []
+
+
+def _only_folder(tmp_path):
+    f = tmp_path / "exports"
+    f.mkdir()
+    syn.write_sap_file(f / f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx")       # on the list by model
+    syn.write_sap_file(f / f"100000001_{OTHER_MODEL}.xlsx")          # on the list by ZMAV (leading zeros)
+    syn.write_sap_file(f / "100000002_2DME-5-4SU-00.xlsx")           # not on the list
+    syn.write_sap_file(f / "100000003_2DME-5-4SU-0K.xlsx")           # not on the list (K is a different model)
+    return f
+
+
+def test_only_limits_the_run_and_reports_gaps(tmp_path):
+    f = _only_folder(tmp_path)
+    only = ["tst 100 syn", "000000000100000001", "2DME-5-4SU-0K", "S4G-12.2Y-2NU", "4NFCY"]
+    only.remove("2DME-5-4SU-0K")
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o", macola_loader=_loader(), only=only))
+    files = [r.file for r in res.rows if r.status != batch.NO_FILE]
+    assert sorted(files) == sorted([f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx", f"100000001_{OTHER_MODEL}.xlsx"])
+    assert res.count(batch.DONE) == 2
+    gaps = [r for r in res.rows if r.status == batch.NO_FILE]
+    assert sorted(g.model or g.zmav for g in gaps) == ["4NFCY", "S4G-12.2Y-2NU"]
+    ws = load_workbook(res.summary_path)["Batch summary"]
+    assert ws["B5"].value == batch.NO_FILE and ws["B6"].value == batch.NO_FILE  # at the top
+    assert ws.max_row == 4 + 4  # files not on the list are not listed
+    assert "Limited to 4" in ws["A2"].value
+
+
+def test_only_matches_by_fallback_mapping_model(tmp_path):
+    f = tmp_path / "exports"
+    f.mkdir()
+    syn.write_sap_file(f / f"{ZMAV}_TYPO-MODEL.xlsx")
+    ml = _model_list(tmp_path / "list.xlsx", [[syn.MACOLA_MODEL, f"{'0' * 9}{ZMAV}", "ZMAV"]])
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o", model_list=ml,
+                                             macola_loader=_loader(), only=[syn.MACOLA_MODEL]))
+    assert res.count(batch.DONE) == 1 and res.count(batch.NO_FILE) == 0
+
+
+def test_only_matches_unparseable_name_through_export_header(tmp_path):
+    f = tmp_path / "exports"
+    f.mkdir()
+    syn.write_sap_file(f / "nonsense.xlsx")
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o", macola_loader=_loader(), only=[ZMAV]))
+    assert [r.file for r in res.rows] == ["nonsense.xlsx"]
+
+
+def test_empty_list_runs_whole_folder_and_nothing_matching_still_writes_summary(tmp_path):
+    f = _only_folder(tmp_path)
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o", macola_loader=_loader(), only=[]))
+    assert len(res.rows) == 4
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o2", only=["4NFCY"]))  # no Macola needed
+    assert [r.status for r in res.rows] == [batch.NO_FILE] and res.summary_path.is_file()
+
+
+def test_cli_only_file_and_remembered_list(tmp_path, monkeypatch, capsys):
+    f = _only_folder(tmp_path)
+    lst = tmp_path / "list.txt"
+    lst.write_text("TST-100-SYN\n4NFCY\n", encoding="utf-8")
+    monkeypatch.setattr(batch, "_live_loader", lambda: (_loader(), None))
+    assert main(["--sap-folder", str(f), "--only", str(lst), "--out", str(tmp_path / "o")]) == 0
+    ws = load_workbook(next((tmp_path / "o").glob("Batch */Batch_summary_*.xlsx")))["Batch summary"]
+    assert ws.max_row == 4 + 2
+    monkeypatch.setenv("BOMCOMPARE_LOG_DIR", str(tmp_path / "app"))
+    assert controller.load_only_text() == ""
+    controller.save_only_text("2N.2Q\n\n2n.2q\n4NFCY\n")
+    assert controller.load_only_text() == "2N.2Q\n4NFCY\n"
+    opts = controller.build_batch_options(controller.FormValues(sap_file=str(f), only_text=controller.load_only_text()))
+    assert opts.only == ["2N.2Q", "4NFCY"]
+    controller.save_only_text("")  # Clear
+    assert controller.load_only_text() == ""
+    assert controller.build_batch_options(controller.FormValues(sap_file=str(f))).only is None
