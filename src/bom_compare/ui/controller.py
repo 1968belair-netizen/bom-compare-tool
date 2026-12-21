@@ -34,6 +34,7 @@ class FormValues:
     out_folder: str = ""
     configurable_material: str = ""    # SAP configurable material (super BOM), optional
     configured_material: str = ""      # SAP configured material (variant), optional
+    only_text: str = ""                # pasted list for bulk mode (one ZMAV or model per line); blank = whole folder
     output: str = "side"               # "side" (Side by side, default); advanced: "corrections" or "both"
 
 
@@ -83,7 +84,39 @@ def build_batch_options(v: FormValues):
         raise InputError(f"The folder of SAP exports was not found: {folder}")
     out = Path(v.out_folder.strip()) if v.out_folder.strip() else default_out_folder()
     as_of = parse_date(v.as_of) if v.as_of.strip() else None
-    return BatchOptions(folder=folder, out=out, as_of=as_of)
+    from bom_compare.batch import parse_only
+    return BatchOptions(folder=folder, out=out, as_of=as_of, only=parse_only(v.only_text) or None)
+
+
+ONLY_FILE = "only_list.txt"
+
+
+def only_list_path() -> Path:
+    """The remembered pasted list: next to the exe (or local\\ when run from source). Not in config.local.ini."""
+    from .appfiles import app_dir
+    return app_dir() / ONLY_FILE
+
+
+def load_only_text() -> str:
+    try:
+        return only_list_path().read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def save_only_text(text: str) -> None:
+    """Remember the list (cleaned: blank lines and duplicates dropped); an empty list removes the file."""
+    from bom_compare.batch import parse_only
+    path = only_list_path()
+    entries = parse_only(text)
+    try:
+        if entries:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(entries) + "\n", encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        pass  # not being able to remember the list never stops a run
 
 
 def build_options(v: FormValues, now: _dt.datetime | None = None):

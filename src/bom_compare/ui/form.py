@@ -20,6 +20,8 @@ from tkinter import filedialog, ttk
 
 from bom_compare import __version__
 
+from bom_compare import batch as batch_mod
+
 from . import backend, controller, style
 from .appfiles import log
 
@@ -53,6 +55,9 @@ class BomCompareForm(ttk.Frame):
         self.output = tk.StringVar(value="side")  # Side by side (default, jacob 2026-12-14) / advanced full report
         self.out_folder = tk.StringVar(value=str(controller.default_out_folder()))
         self.status = tk.StringVar(value="Ready.")
+        self.only_text = controller.load_only_text()  # pasted list for bulk mode, remembered between runs
+        self.only_button = tk.StringVar()
+        self._refresh_only_button()
 
         self.header = style.header_band(master, TITLE, SUBTITLE, __version__)
         self.header.grid(row=0, column=0, sticky="ew")
@@ -157,8 +162,11 @@ class BomCompareForm(ttk.Frame):
         self._labeled(row, "SAP export (.xlsx) or folder", self.sap_file, browse=lambda: self._pick_file(
             self.sap_file, "SAP export", [("Excel", "*.xlsx *.xlsm")]))
         # bulk mode: a folder named <ZMAV>_<Macola model>.xlsx files; compared with live Macola
-        ttk.Button(self, text="Folder...", command=self._pick_sap_folder).grid(row=row, column=3, sticky="w",
-                                                                              padx=(0, 6), pady=3)
+        bulk = ttk.Frame(self)
+        bulk.grid(row=row, column=3, sticky="w", padx=(0, 6), pady=3)
+        ttk.Button(bulk, text="Folder...", command=self._pick_sap_folder).grid(row=0, column=0, sticky="w")
+        ttk.Button(bulk, textvariable=self.only_button, command=self._edit_only_list).grid(
+            row=0, column=1, sticky="w", padx=(6, 0))
         row += 1
         self._labeled(row, "As-of date (YYYY-MM-DD)", self.as_of, browse=None, width=14)
         row += 1
@@ -251,6 +259,55 @@ class BomCompareForm(ttk.Frame):
             self.sap_file.set(path)
             self.status.set("Folder mode: every export is compared with live Macola. Click Compare.")
 
+    def _refresh_only_button(self):
+        n = len(batch_mod.parse_only(self.only_text))
+        self.only_button.set(f"Limited to {n} items..." if n else "Limit to list...")
+
+    def _edit_only_list(self):
+        """Small window: paste a column from Excel, one ZMAV or Macola model per line. Empty = whole folder."""
+        win = tk.Toplevel(self.master)
+        win.title("Limit to list")
+        win.transient(self.master)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+        ttk.Label(win, text="Paste ZMAVs or Macola models, one per line (straight from an Excel column).\n"
+                            "Only these files are compared. Leave it empty to compare the whole folder.",
+                  justify="left").grid(row=0, column=0, columnspan=4, sticky="w", padx=8, pady=(8, 4))
+        box = tk.Text(win, width=44, height=14, wrap="none", bd=1, relief="solid", highlightthickness=0)
+        box.grid(row=1, column=0, columnspan=3, sticky="nsew", padx=(8, 0), pady=2)
+        sb = ttk.Scrollbar(win, orient="vertical", command=box.yview)
+        sb.grid(row=1, column=3, sticky="ns", padx=(0, 8), pady=2)
+        box.configure(yscrollcommand=sb.set)
+        box.insert("1.0", self.only_text)
+        count = tk.StringVar()
+
+        def update_count(_e=None):
+            count.set(f"{len(batch_mod.parse_only(box.get('1.0', 'end')))} items")
+
+        box.bind("<KeyRelease>", update_count)
+        box.bind("<<Paste>>", lambda _e: win.after(50, update_count))
+        update_count()
+        ttk.Label(win, textvariable=count).grid(row=2, column=0, sticky="w", padx=8)
+
+        def save():
+            self.only_text = "\n".join(batch_mod.parse_only(box.get("1.0", "end")))
+            controller.save_only_text(self.only_text)
+            self._refresh_only_button()
+            n = len(batch_mod.parse_only(self.only_text))
+            self.status.set(f"Limited to {n} items. Folder mode compares only those." if n else
+                            "No list: folder mode compares every export in the folder.")
+            win.destroy()
+
+        def clear():
+            box.delete("1.0", "end")
+            update_count()
+
+        ttk.Button(win, text="OK", command=save, style="Primary.TButton").grid(row=3, column=0, sticky="w",
+                                                                                padx=8, pady=8)
+        ttk.Button(win, text="Clear", command=clear).grid(row=3, column=1, sticky="w", pady=8)
+        ttk.Button(win, text="Cancel", command=win.destroy).grid(row=3, column=2, sticky="e", pady=8)
+        box.focus_set()
+
     def _pick_folder(self):
         path = filedialog.askdirectory(title="Output folder", mustexist=False)
         if path:
@@ -301,7 +358,7 @@ class BomCompareForm(ttk.Frame):
             sap_file=self.sap_file.get(), as_of=self.as_of.get(), previous_report=self.previous.get(),
             order_qty=self.order_qty.get(), out_folder=self.out_folder.get(),
             configurable_material=self.configurable.get(), configured_material=self.configured.get(),
-            output=self.output.get(),
+            output=self.output.get(), only_text=self.only_text,
         )
 
     # ------------------------------------------------------------ actions
@@ -345,7 +402,8 @@ class BomCompareForm(ttk.Frame):
             self.status.set(str(exc))
             return
         self._job = "compare"
-        log.info("Batch: folder=%s out=%s as_of=%s", opts.folder, opts.out, opts.as_of)
+        log.info("Batch: folder=%s out=%s as_of=%s limited_to=%s", opts.folder, opts.out, opts.as_of,
+                 len(opts.only or []))
         self._set_details("")
         self._busy(True, "Batch: comparing every export in the folder... this takes a while.")
         opts.progress = self.worker.progress

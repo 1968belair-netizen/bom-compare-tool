@@ -26,6 +26,7 @@ from .normalize import normalize_part, to_text
 NAME_PATTERN = re.compile(r"^(?P<zmav>\d{6,18})[_ ]+(?P<model>.+?)\s*(\(\d+\))?$")
 
 DONE, NOT_MATCHED, SKIPPED, ERROR = "Done", "Not matched", "Skipped", "Error"
+NO_FILE = "No file in folder"
 BY_NAME, BY_MAPPING, NONE = "file name", "mapping", "not matched"
 
 
@@ -38,6 +39,7 @@ class BatchOptions:
     tolerance: float | None = None
     progress: Callable[[str], None] | None = None
     macola_loader: Callable | None = None  # (model, as_of) -> (MacolaBom, info rows); None = one live connection
+    only: list | None = None  # pasted list of ZMAVs / Macola models; None or empty = the whole folder
 
 
 @dataclass
@@ -73,6 +75,68 @@ def parse_name(path) -> tuple[str, str]:
     if not m:
         return "", ""
     return normalize_part(m.group("zmav"), strip_leading_zeros=True), m.group("model").strip().upper()
+
+
+def entry_key(text) -> str:
+    """Key for a pasted list entry, a file's model or a ZMAV: trimmed, upper case, no spaces or dashes.
+    Dots stay and a K suffix is NOT stripped (2DME-5-4SU-0K and 2DME-5-4SU-00 are different models).
+    An all-digit entry is a ZMAV: leading zeros go (000000000100034662 = 100034662)."""
+    key = re.sub(r"[\s\-\u2010-\u2015]+", "", str(text or "")).upper()
+    return key.lstrip("0") if key.isdigit() else key
+
+
+def parse_only(text) -> list[str]:
+    """One entry per line (or a list), pasted from an Excel column. Blank lines and duplicates are ignored;
+    a tab or a trailing cell after the first is dropped. Returns the trimmed entries in the order given."""
+    lines = text.splitlines() if isinstance(text, str) else [str(t) for t in (text or [])]
+    out, seen = [], set()
+    for line in lines:
+        entry = line.split("\t")[0].strip().strip('"').strip()
+        key = entry_key(entry)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(entry)
+    return out
+
+
+def _file_keys(f: Path, mlist) -> set[str]:
+    """Keys that a list entry can match without opening the file: ZMAV and model from the file name, and the
+    fallback-mapping model for that ZMAV."""
+    zmav, model = parse_name(f)
+    keys = set()
+    if zmav:
+        keys.add(entry_key(zmav))
+        entry = mlist.find_material(zmav) if mlist else None
+        if entry and entry.model:
+            keys.add(entry_key(entry.model))
+    if model:
+        keys.add(entry_key(model))
+    return keys
+
+
+def filter_exports(files, only, mlist, say=None):
+    """Keep only the files that a list entry matches. Returns (kept files, entries with no file)."""
+    wanted = {entry_key(e): e for e in only}
+    hit: set[str] = set()
+    kept = []
+    for f, skip in files:
+        keys = _file_keys(f, mlist)
+        if not keys and not skip:  # unparseable name: the ZMAV is in the export's own header
+            try:
+                from .pipeline import load_sap_any
+                mat = (load_sap_any(f).header.get("material") or "")
+                keys = {entry_key(mat)} if mat else set()
+                if keys and mlist:
+                    entry = mlist.find_material(mat)
+                    if entry and entry.model:
+                        keys.add(entry_key(entry.model))
+            except Exception:  # noqa: BLE001 - a file we can't read can't be on the list
+                keys = set()
+        match = keys & wanted.keys()
+        if match:
+            hit |= match
+            kept.append((f, skip))
+    return kept, [e for k, e in wanted.items() if k not in hit]
 
 
 def list_exports(folder: Path) -> list[tuple[Path, str]]:
@@ -148,10 +212,15 @@ def run_batch(opts: BatchOptions) -> BatchResult:
     files = list_exports(folder)
     if not files:
         raise PipelineError(f"No Excel files in {folder}.")
+    only = parse_only(opts.only) if opts.only else []
+    missing: list = []
+    if only:
+        say(f"Limited to {len(only)} items from the pasted list")
+        files, missing = filter_exports(files, only, mlist)
 
     conn = None
     loader = opts.macola_loader
-    if loader is None:
+    if loader is None and files:
         try:
             loader, conn = _live_loader()
         except Exception as e:  # noqa: BLE001
@@ -163,6 +232,14 @@ def run_batch(opts: BatchOptions) -> BatchResult:
     out_folder = base / f"Batch {_dt.datetime.now():%Y%m%d-%H%M%S}"
     out_folder.mkdir(parents=True, exist_ok=True)
     rows: list[BatchRow] = []
+    for entry in missing:
+        r = BatchRow(file="(no file)", status=NO_FILE)
+        if entry_key(entry).isdigit():
+            r.zmav_name = entry_key(entry)
+        else:
+            r.model = entry.upper()
+        r.notes.append(f"Nothing in the folder matches '{entry}'; pull this export from SAP")
+        rows.append(r)
     cache: dict = {}
 
     def macola_for(model: str):
@@ -194,10 +271,12 @@ def run_batch(opts: BatchOptions) -> BatchResult:
             except Exception:  # noqa: BLE001
                 pass
     summary = out_folder / f"Batch_summary_{stamp}.xlsx"
-    write_summary(rows, summary, folder=folder, as_of=as_of, model_list=mlist.path if mlist else None)
+    write_summary(rows, summary, folder=folder, as_of=as_of, model_list=mlist.path if mlist else None,
+                  only=len(only))
     res = BatchResult(rows=rows, summary_path=summary, out_folder=out_folder)
+    extra = f", {res.count(NO_FILE)} on the list with no file" if only else ""
     say(f"Batch done: {res.count(DONE)} compared, {res.count(NOT_MATCHED)} not matched, "
-        f"{res.count(SKIPPED)} skipped, {res.count(ERROR)} errors.")
+        f"{res.count(SKIPPED)} skipped, {res.count(ERROR)} errors{extra}.")
     return res
 
 
@@ -265,10 +344,10 @@ def _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of
 
 COLUMNS = ["File", "Status", "ZMAV", "Macola model", "How matched", "Different", "Check", "Explained", "Match",
            "Result workbook", "Notes / error"]
-FILLS = {DONE: "C6E0B4", NOT_MATCHED: "FFB347", SKIPPED: "D9D9D9", ERROR: "FF6F6F"}
+FILLS = {NO_FILE: "FFD966", DONE: "C6E0B4", NOT_MATCHED: "FFB347", SKIPPED: "D9D9D9", ERROR: "FF6F6F"}
 
 
-def write_summary(rows, path: Path, folder: Path, as_of, model_list) -> Path:
+def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int = 0) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -280,9 +359,11 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list) -> Path:
     ws["A1"].font = Font(name="Tahoma", size=14, bold=True)
     done = sum(1 for r in rows if r.status == DONE)
     ws["A2"] = (f"Folder: {folder}   Macola as of: {as_of or _dt.date.today()}   Model list: "
-                f"{Path(model_list).name if model_list else 'none'}   {len(rows)} files: {done} compared, "
+                f"{Path(model_list).name if model_list else 'none'}   {len(rows) - sum(r.status == NO_FILE for r in rows)} files: {done} compared, "
                 f"{sum(r.status == NOT_MATCHED for r in rows)} not matched, "
-                f"{sum(r.status == SKIPPED for r in rows)} skipped, {sum(r.status == ERROR for r in rows)} errors")
+                f"{sum(r.status == SKIPPED for r in rows)} skipped, {sum(r.status == ERROR for r in rows)} errors"
+                + (f"   Limited to {only} pasted items, {sum(r.status == NO_FILE for r in rows)} with no file"
+                   if only else ""))
     ws["A2"].font = Font(name="Tahoma", size=10)
     for c, name in enumerate(COLUMNS, start=1):
         cell = ws.cell(row=4, column=c, value=name)
@@ -290,7 +371,7 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list) -> Path:
         cell.fill = PatternFill("solid", fgColor="D9D9D9")
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     # worst first: problems at the top, then the compared files with the most Different lines
-    order = {NOT_MATCHED: 0, ERROR: 1, DONE: 2, SKIPPED: 3}
+    order = {NO_FILE: -1, NOT_MATCHED: 0, ERROR: 1, DONE: 2, SKIPPED: 3}
     for i, r in enumerate(sorted(rows, key=lambda r: (order.get(r.status, 9), -(r.counts.get("Different", 0)),
                                                       r.file.lower())), start=5):
         vals = [r.file, r.status, r.zmav, r.model, r.how, r.counts.get("Different"), r.counts.get("Check"),
