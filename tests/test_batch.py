@@ -82,9 +82,10 @@ def test_batch_end_to_end(tmp_path):
     wb = load_workbook(res.summary_path)
     ws = wb["Batch summary"]
     header = [c.value for c in ws[4]]
-    assert header[:5] == ["File", "Status", "ZMAV", "Macola model", "How matched"]
+    assert header[:7] == ["File", "Status", "Name check", "ZMAV (export)", "ZMAV typed in name", "Macola model",
+                          "How matched"]
     assert ws.max_row == 4 + 6
-    linked = [c for c in ws["J"][4:] if c.hyperlink]
+    linked = [c for c in ws["L"][4:] if c.hyperlink]
     assert len(linked) == res.count(batch.DONE)
 
 
@@ -278,3 +279,77 @@ def test_cli_only_file_and_remembered_list(tmp_path, monkeypatch, capsys):
     controller.save_only_text("")  # Clear
     assert controller.load_only_text() == ""
     assert controller.build_batch_options(controller.FormValues(sap_file=str(f))).only is None
+
+
+# ---------------------------------------------------------------- name check (made-up numbers only)
+
+def _one_file_run(tmp_path, name, rows=None, known=(syn.MACOLA_MODEL, OTHER_MODEL)):
+    f = tmp_path / "exports"
+    f.mkdir(exist_ok=True)
+    syn.write_sap_file(f / name)
+    ml = _model_list(tmp_path / "list.xlsx", rows) if rows is not None else None
+    return batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "out", model_list=ml,
+                                              macola_loader=_loader(known)))
+
+
+def _summary(res):
+    ws = load_workbook(res.summary_path)["Batch summary"]
+    return ws, {c.value: i for i, c in enumerate(ws[4], start=1)}
+
+
+def _a3(path):
+    return load_workbook(path)["Summary"]["A3"].value
+
+
+def test_name_confirmed_by_model_list(tmp_path):
+    res = _one_file_run(tmp_path, f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx", [[syn.MACOLA_MODEL, "000000000" + ZMAV, "ZMAV"]])
+    r = res.rows[0]
+    assert r.name_level == batch.OK and "confirms" in r.name_text
+    assert _a3(r.output) is None  # nothing to warn about
+    ws, col = _summary(res)
+    assert ws["A3"].value.startswith("NAME CHECK against the model list") and "1 confirmed" in ws["A3"].value
+    assert ws.cell(row=5, column=col["Name check"]).value.startswith("OK")
+
+
+def test_no_model_list_says_names_are_unverified(tmp_path):
+    res = _one_file_run(tmp_path, f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx")
+    assert res.rows[0].name_level == batch.UNVERIFIED
+    ws, _ = _summary(res)
+    assert ws["A3"].value.startswith("NAMES NOT VERIFIED: no model list was loaded")
+
+
+def test_typed_zmav_differs_is_flagged_in_summary_and_workbook(tmp_path):
+    res = _one_file_run(tmp_path, f"{ZMAV[:-1]}9_{syn.MACOLA_MODEL}.xlsx",
+                        [[syn.MACOLA_MODEL, "000000000" + ZMAV, "ZMAV"]])
+    r = res.rows[0]
+    assert r.status == batch.DONE and r.name_level == batch.CHECK and "differs" in r.name_text
+    assert _a3(r.output).startswith("NAME WARNING - CHECK NAME: Typed ZMAV")
+    ws, col = _summary(res)
+    assert "1 CHECK NAME" in ws["A3"].value
+    assert ws.cell(row=5, column=col["ZMAV typed in name"]).value == ZMAV[:-1] + "9"
+
+
+def test_list_says_export_is_another_model(tmp_path):
+    """The file name says OTHER_MODEL but the export inside is the ZMAV the list gives to MACOLA_MODEL."""
+    res = _one_file_run(tmp_path, f"{ZMAV}_{OTHER_MODEL}.xlsx", [[syn.MACOLA_MODEL, "000000000" + ZMAV, "ZMAV"],
+                                                               [OTHER_MODEL, "000000000900000555", "ZMAV"]])
+    r = res.rows[0]
+    assert r.status == batch.DONE and r.name_level == batch.PROBLEM
+    assert syn.MACOLA_MODEL in r.name_text and "probably not the SAP BOM" in r.name_text
+    assert _a3(r.output).startswith("NAME WARNING - WRONG EXPORT?")
+    ws, _ = _summary(res)
+    assert "1 WRONG EXPORT?" in ws["A3"].value
+
+
+def test_same_export_under_two_models_is_a_problem_for_both(tmp_path):
+    f = tmp_path / "exports"
+    f.mkdir()
+    syn.write_sap_file(f / f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx")
+    syn.write_sap_file(f / f"900000555_{OTHER_MODEL}.xlsx")  # same export content (ZMAV) under another model
+    ml = _model_list(tmp_path / "list.xlsx", [[syn.MACOLA_MODEL, "000000000" + ZMAV, "ZMAV"],
+                                              [OTHER_MODEL, "000000000900000555", "ZMAV"]])
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "out", model_list=ml, macola_loader=_loader()))
+    assert [r.name_level for r in res.rows] == [batch.PROBLEM, batch.PROBLEM]
+    assert all("also the file" in r.name_text for r in res.rows)
+    ws, _ = _summary(res)
+    assert "2 WRONG EXPORT?" in ws["A3"].value

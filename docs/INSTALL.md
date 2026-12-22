@@ -35,7 +35,7 @@ Updating: close BOMCompare, delete the old BOMCompare folder, repeat steps 1 to 
 
 Download from the repository's **Releases** page, the one marked **Latest**:
 <https://github.com/1968belair-netizen/bom-compare-tool/releases/latest>
-The attached file is `BOMCompare_<version>.zip` (for example `BOMCompare_0.9.20.zip`). Nothing else is
+The attached file is `BOMCompare_<version>.zip` (for example `BOMCompare_0.9.21.zip`). Nothing else is
 needed: the Macola connection (server BITZERSQL, database 010, your Windows login, read-only) is built in and
 the ODBC driver is picked automatically. Follow section A.
 
