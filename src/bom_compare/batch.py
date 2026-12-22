@@ -26,6 +26,12 @@ from .normalize import normalize_part, to_text
 NAME_PATTERN = re.compile(r"^(?P<zmav>\d{6,18})[_ ]+(?P<model>.+?)\s*(\(\d+\))?$")
 
 DONE, NOT_MATCHED, SKIPPED, ERROR = "Done", "Not matched", "Skipped", "Error"
+NOT_RUN = "Not run"  # the batch was stopped (Stop button) or Macola dropped before this file
+
+
+class MacolaLookupError(Exception):
+    """Macola could not answer (connection lost, timeout, query error). Different from 'the model has no
+    lines', which is a normal answer: after this the batch stops, and no file falls back to another model."""
 NO_FILE = "No file in folder"
 BY_NAME, BY_MAPPING, NONE = "file name", "mapping", "not matched"
 
@@ -40,6 +46,7 @@ class BatchOptions:
     progress: Callable[[str], None] | None = None
     macola_loader: Callable | None = None  # (model, as_of) -> (MacolaBom, info rows); None = one live connection
     only: list | None = None  # pasted list of ZMAVs / Macola models; None or empty = the whole folder
+    should_stop: Callable[[], bool] | None = None  # Stop button: checked between files; the current file finishes
 
 
 @dataclass
@@ -247,19 +254,41 @@ def run_batch(opts: BatchOptions) -> BatchResult:
         if key not in cache:
             try:
                 bom, info = loader(model, as_of)
-                cache[key] = (bom, info, "" if len(bom.lines) else "Macola has no BOM lines for this model")
-            except Exception as e:  # noqa: BLE001
-                cache[key] = (None, [], f"Macola lookup failed: {e}")
+            except Exception as e:  # noqa: BLE001 - never cached, never a reason to try another model
+                from . import macola_sql
+                raise MacolaLookupError(f"Macola lookup failed for {model}: {macola_sql.plain_reason(e)}") from e
+            cache[key] = (bom, info, "" if len(bom.lines) else "Macola has no BOM lines for this model")
         return cache[key]
 
+    halt = ""  # why the batch ended early; every file not reached becomes a "Not run" row
     try:
         for n, (f, skip) in enumerate(files, start=1):
+            if halt:
+                r = BatchRow(file=f.name, status=NOT_RUN)
+                r.zmav_name = parse_name(f)[0]
+                r.notes.append(halt)
+                rows.append(r)
+                continue
+            if opts.should_stop is not None and opts.should_stop():
+                halt = "Stopped by the Stop button before this file was compared"
+                say(halt)
+                r = BatchRow(file=f.name, status=NOT_RUN)
+                r.zmav_name = parse_name(f)[0]
+                r.notes.append(halt)
+                rows.append(r)
+                continue
             row = BatchRow(file=f.name)
             rows.append(row)
             say(f"[{n}/{len(files)}] {f.name}")
             try:
                 _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of, opts, say,
                      RunOptions, load_sap_any, run_full, pipeline)
+            except MacolaLookupError as e:  # Macola is not answering: stop instead of mislabelling the rest
+                row.status = ERROR
+                row.notes.append(_short(e))
+                halt = f"Not run: the batch stopped because Macola did not answer ({_short(e)}). Run it again."
+                say(f"  Error: {_short(e)}")
+                say("Stopping the batch: Macola is not answering. Finished files are kept.")
             except Exception as e:  # noqa: BLE001 - one file never stops the batch
                 row.status = ERROR
                 row.notes.append(_short(e))
@@ -275,6 +304,8 @@ def run_batch(opts: BatchOptions) -> BatchResult:
                   only=len(only))
     res = BatchResult(rows=rows, summary_path=summary, out_folder=out_folder)
     extra = f", {res.count(NO_FILE)} on the list with no file" if only else ""
+    if res.count(NOT_RUN):
+        extra += f", {res.count(NOT_RUN)} not run"
     say(f"Batch done: {res.count(DONE)} compared, {res.count(NOT_MATCHED)} not matched, "
         f"{res.count(SKIPPED)} skipped, {res.count(ERROR)} errors{extra}.")
     return res
@@ -344,7 +375,7 @@ def _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of
 
 COLUMNS = ["File", "Status", "ZMAV", "Macola model", "How matched", "Different", "Check", "Explained", "Match",
            "Result workbook", "Notes / error"]
-FILLS = {NO_FILE: "FFD966", DONE: "C6E0B4", NOT_MATCHED: "FFB347", SKIPPED: "D9D9D9", ERROR: "FF6F6F"}
+FILLS = {NOT_RUN: "BDD7EE", NO_FILE: "FFD966", DONE: "C6E0B4", NOT_MATCHED: "FFB347", SKIPPED: "D9D9D9", ERROR: "FF6F6F"}
 
 
 def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int = 0) -> Path:
@@ -362,6 +393,8 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int =
                 f"{Path(model_list).name if model_list else 'none'}   {len(rows) - sum(r.status == NO_FILE for r in rows)} files: {done} compared, "
                 f"{sum(r.status == NOT_MATCHED for r in rows)} not matched, "
                 f"{sum(r.status == SKIPPED for r in rows)} skipped, {sum(r.status == ERROR for r in rows)} errors"
+                + (f", {sum(r.status == NOT_RUN for r in rows)} NOT RUN (stopped early, see Notes)"
+                   if any(r.status == NOT_RUN for r in rows) else "")
                 + (f"   Limited to {only} pasted items, {sum(r.status == NO_FILE for r in rows)} with no file"
                    if only else ""))
     ws["A2"].font = Font(name="Tahoma", size=10)
@@ -371,7 +404,7 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int =
         cell.fill = PatternFill("solid", fgColor="D9D9D9")
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     # worst first: problems at the top, then the compared files with the most Different lines
-    order = {NO_FILE: -1, NOT_MATCHED: 0, ERROR: 1, DONE: 2, SKIPPED: 3}
+    order = {NO_FILE: -1, NOT_MATCHED: 0, ERROR: 1, NOT_RUN: 1, DONE: 2, SKIPPED: 3}
     for i, r in enumerate(sorted(rows, key=lambda r: (order.get(r.status, 9), -(r.counts.get("Different", 0)),
                                                       r.file.lower())), start=5):
         vals = [r.file, r.status, r.zmav, r.model, r.how, r.counts.get("Different"), r.counts.get("Check"),

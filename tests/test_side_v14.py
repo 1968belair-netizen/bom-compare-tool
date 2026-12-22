@@ -35,10 +35,14 @@ def test_1_identical_label_description_is_proposed_as_one_part(table):
 
 
 def test_2_placeholder_and_obsolete_lines_are_explained(table):
-    for num in ("099-0000-00", "778066-02"):
-        r = _row(table, num)
-        assert r["SAP number"] == "" and r["Result"] == simple.EXPLAINED
-        assert r["Reason"] == simple.PLACEHOLDER_REASON and r["Reason"].endswith("Acceptable.")
+    r = _row(table, "099-0000-00")
+    assert r["SAP number"] == "" and r["Result"] == simple.EXPLAINED
+    assert r["Reason"] == simple.PLACEHOLDER_REASON and r["Reason"].endswith("Acceptable.")
+    # 2026-12-22: "OBS..." in the description is green only when the line is inactive in Macola (inactive lines
+    # are never compared). This one is active, so Macola still pulls it: stays a difference, with the reason.
+    r = _row(table, "778066-02")
+    assert r["SAP number"] == "" and r["Result"] != simple.EXPLAINED
+    assert simple.OBSOLETE_ACTIVE_NOTE in r["Reason"]
     # an obsolete line that names its replacement is not just obsolete: the new number is missing in SAP
     # row 29 (jacob 2026-12-16): orange Check, one sentence, shared lead with row 28
     r = _row(table, "778067-01")

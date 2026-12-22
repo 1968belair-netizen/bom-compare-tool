@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as _dt
 import queue
 import sys
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -208,6 +209,10 @@ class BomCompareForm(ttk.Frame):
         row += 1
         self.b_open = ttk.Button(self, text="Open output folder", command=self.on_open_folder, state="disabled")
         self.b_open.grid(row=row, column=0, sticky="w", padx=6, pady=(4, 0))
+        # beside "Open output folder" (no new row or column, so the form size is unchanged); batch only
+        self._stop_event = threading.Event()
+        self.b_stop = ttk.Button(self, text="Stop after this file", command=self.on_stop, state="disabled")
+        self.b_stop.grid(row=row, column=1, sticky="w", padx=6, pady=(4, 0))
 
     def _build_statusbar(self, master):
         bar = tk.Frame(master, bg=style.BODY_BG, padx=12, pady=6)
@@ -327,8 +332,16 @@ class BomCompareForm(ttk.Frame):
         self.details.insert("1.0", text)
         self.details.configure(state="disabled")
 
+    def on_stop(self):
+        """Batch only: the file being compared finishes, then the Batch summary is written for what is done."""
+        self._stop_event.set()
+        self.b_stop.configure(state="disabled")
+        self.status.set("Stopping after the current file ... the Batch summary is still written.")
+
     def _busy(self, on: bool, text: str):
         self.status.set(text)
+        if not on:
+            self.b_stop.configure(state="disabled")
         state = "disabled" if on else "normal"
         self.b_compare.configure(state=state)
         if self.source.get() == controller.SOURCE_LIVE:
@@ -407,7 +420,10 @@ class BomCompareForm(ttk.Frame):
         self._set_details("")
         self._busy(True, "Batch: comparing every export in the folder... this takes a while.")
         opts.progress = self.worker.progress
+        self._stop_event.clear()
+        opts.should_stop = self._stop_event.is_set
         self.worker.start(backend.run_batch, opts)
+        self.b_stop.configure(state="normal")
         self.after(POLL_MS, self._poll)
 
     def on_open_folder(self):
@@ -448,7 +464,8 @@ class BomCompareForm(ttk.Frame):
             if batch:
                 r = msg.payload
                 text = (f"{r.count('Done')} compared, {r.count('Not matched')} not matched, "
-                        f"{r.count('Skipped')} skipped, {r.count('Error')} errors.")
+                        f"{r.count('Skipped')} skipped, {r.count('Error')} errors"
+                        + (f", {r.count('Not run')} not run." if r.count('Not run') else "."))
                 self._busy(False, f"Batch done. {text}")
                 self._set_details(f"{text}\nBatch summary: {self._last_output}")
             else:

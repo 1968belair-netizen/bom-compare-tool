@@ -141,6 +141,8 @@ DESC_MATCH_MIN = 0.95
 # Rule 8: Macola placeholders and obsolete lines with no SAP counterpart
 PLACEHOLDER_WORDS = re.compile(r"EMPTY PHANTOM|NO SELECTION")
 OBSOLETE_START = re.compile(r"^(?:OBSOLETE|OBS)\b")
+OBSOLETE_ACTIVE_NOTE = ("Macola's description says obsolete, but the line is still active in Macola for the "
+                        "as-of date, so Macola still uses it.")
 PLACEHOLDER_REASON = "Macola placeholder or obsolete line (not a real part); SAP does not need it. Acceptable."
 # Rule 10: SAP-only Reman option groups (known; awaiting dependency changes on the master BOM)
 REMAN_WORDS = re.compile(r"^REMAN\b")
@@ -1323,8 +1325,14 @@ def _rule_placeholder(rows: list) -> list:
         if r.m is None or r.s is not None or r.result not in (DIFFERENT, CHECK) or r.in_sap_part:
             continue
         d = _desc(r.m).strip()
-        if not (PLACEHOLDER_WORDS.search(d) or (OBSOLETE_START.match(d)
-                                               and not parttypes.obsolete_note(r.m["description"]).replaced_by)):
+        obsolete = OBSOLETE_START.match(d) and not parttypes.obsolete_note(r.m["description"]).replaced_by
+        if obsolete and not bool(r.m.get("is_inactive", False)):
+            # 2026-12-22: the description alone is not proof. An obsolete-looking line that is still active in
+            # Macola is still pulled for production today, so it stays a difference; say why.
+            if OBSOLETE_ACTIVE_NOTE not in r.reason:
+                r.reason = (r.reason + " " + OBSOLETE_ACTIVE_NOTE).strip()
+            continue
+        if not (PLACEHOLDER_WORDS.search(d) or obsolete):
             continue
         if any(x.m is not None and _parent(x.m) == int(r.m["line_id"]) and x.result != NOT_USED for x in rows):
             continue  # a group with parts: its parts are judged on their own rows
