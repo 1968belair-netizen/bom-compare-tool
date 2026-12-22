@@ -1521,6 +1521,18 @@ WIDTHS = {"Lvl": 4, "Macola number": 15, "Macola description": 36, "Macola qty":
           "Result": 11, "Reason": 70, "Macola line": 7, "SAP line": 7}
 
 
+def add_name_warning(path, text: str) -> None:
+    """Batch mode: a red line at the top of the Summary sheet of a result workbook whose file name does not
+    agree with its contents (typed ZMAV differs, the model list disagrees, the export is used twice)."""
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    ws = wb[SUMMARY]
+    ws["A3"] = "NAME WARNING - " + text
+    ws["A3"].font = Font(name=FONT, bold=True, color="FFFFFF")
+    ws["A3"].fill = PatternFill("solid", fgColor="C00000")
+    wb.save(path)
+
+
 def write_workbook(table: pd.DataFrame, path, *, model: str = "", sap_material: str = "", info: list | None = None,
                    validated: bool = False) -> Path:
     path = Path(path)

@@ -60,6 +60,8 @@ class BatchRow:
     counts: dict = field(default_factory=dict)
     output: Path | None = None
     notes: list = field(default_factory=list)
+    name_level: str = ""  # "ok" / "unverified" / "check" / "problem" (see assess_names)
+    name_text: str = ""  # one plain sentence for the Name check column and the flagged workbook
 
     @property
     def zmav(self) -> str:
@@ -299,6 +301,8 @@ def run_batch(opts: BatchOptions) -> BatchResult:
                 conn.close()
             except Exception:  # noqa: BLE001
                 pass
+    assess_names(rows, mlist)
+    flag_workbooks(rows)
     summary = out_folder / f"Batch_summary_{stamp}.xlsx"
     write_summary(rows, summary, folder=folder, as_of=as_of, model_list=mlist.path if mlist else None,
                   only=len(only))
@@ -306,6 +310,9 @@ def run_batch(opts: BatchOptions) -> BatchResult:
     extra = f", {res.count(NO_FILE)} on the list with no file" if only else ""
     if res.count(NOT_RUN):
         extra += f", {res.count(NOT_RUN)} not run"
+    bad = sum(1 for r in rows if r.name_level == PROBLEM)
+    if bad:
+        extra += f". {bad} file(s) with a NAME PROBLEM, see the Batch summary"
     say(f"Batch done: {res.count(DONE)} compared, {res.count(NOT_MATCHED)} not matched, "
         f"{res.count(SKIPPED)} skipped, {res.count(ERROR)} errors{extra}.")
     return res
@@ -371,11 +378,98 @@ def _one(row, f, skip, mlist, replacements, macola_for, out_folder, stamp, as_of
     row.status, row.output, row.counts = DONE, result.side_path, result.counts or {}
 
 
+# ---------------------------------------------------------------- name check (jacob 2026-12-22)
+
+OK, UNVERIFIED, CHECK, PROBLEM = "ok", "unverified", "check", "problem"
+_RANK = {OK: 0, UNVERIFIED: 1, CHECK: 2, PROBLEM: 3}
+NAME_LABEL = {OK: "OK", UNVERIFIED: "Not verified", CHECK: "CHECK NAME", PROBLEM: "WRONG EXPORT?"}
+
+
+def _same_model(a, b) -> bool:
+    return entry_key(a) == entry_key(b)
+
+
+def assess_names(rows, mlist) -> None:
+    """Sets name_level / name_text on every compared row. The file name is only a label: the export's own ZMAV
+    is what was compared. With a model list, the pair (export ZMAV, model) is confirmed against it."""
+    live = [r for r in rows if r.status == DONE]
+    by_export, by_typed, by_model = {}, {}, {}
+    for r in live:
+        if r.zmav_export:
+            by_export.setdefault(r.zmav_export, []).append(r)
+        if r.zmav_name:
+            by_typed.setdefault(r.zmav_name, []).append(r)
+        if r.model:
+            by_model.setdefault(entry_key(r.model), []).append(r)
+    for r in live:
+        issues: list[tuple[str, str]] = []
+        listed = mlist.find_material(r.zmav) if mlist and r.zmav else None
+        by_zmav_model = mlist.find(r.model) if mlist and r.model else None
+        if not mlist:
+            issues.append((UNVERIFIED, "no model list loaded, so the ZMAV and model in the file name are not "
+                                       "checked against anything"))
+        elif listed is None:
+            issues.append((UNVERIFIED, f"ZMAV {r.zmav} is not on the model list"))
+        elif not _same_model(listed.model, r.model):
+            issues.append((PROBLEM, f"the model list says ZMAV {r.zmav} is {listed.model}, not {r.model}: this "
+                                    f"export is probably not the SAP BOM of {r.model}"))
+        elif by_zmav_model is None:
+            issues.append((UNVERIFIED, f"model {r.model} is not on the model list"))
+        if r.zmav_export and r.zmav_name and r.zmav_export != r.zmav_name:
+            issues.append((CHECK, f"typed ZMAV {r.zmav_name} in the file name differs from the export's ZMAV "
+                                  f"{r.zmav_export}"))
+        elif not r.zmav_export:
+            issues.append((CHECK, "the export has no material number; the ZMAV is only from the file name"))
+        if r.how == BY_MAPPING:
+            issues.append((CHECK, "the model in the file name was not usable; the model comes from the list"))
+        others = [o.file for o in by_export.get(r.zmav_export, []) if o is not r] if r.zmav_export else []
+        if others:
+            issues.append((PROBLEM, f"the same export (ZMAV {r.zmav_export}) is also the file {', '.join(others)}"))
+        others = [o.file for o in by_model.get(entry_key(r.model), []) if o is not r]
+        if others:
+            issues.append((PROBLEM, f"model {r.model} is also compared in the file {', '.join(others)}"))
+        others = [o.file for o in by_typed.get(r.zmav_name, []) if o is not r] if r.zmav_name else []
+        if others and not any(lv == PROBLEM for lv, _ in issues):
+            issues.append((CHECK, f"the typed ZMAV {r.zmav_name} is also in the file name {', '.join(others)}"))
+        if not issues:
+            r.name_level, r.name_text = OK, "The model list confirms this ZMAV and model."
+            continue
+        r.name_level = max((lv for lv, _ in issues), key=_RANK.get)
+        r.name_text = "; ".join(t for _, t in issues)
+        r.name_text = r.name_text[0].upper() + r.name_text[1:] + "."
+
+
+def flag_workbooks(rows) -> None:
+    """Puts a red line on the Summary sheet of every flagged result workbook (CHECK or WRONG EXPORT?)."""
+    from . import simple
+    for r in rows:
+        if r.output and r.name_level in (CHECK, PROBLEM):
+            try:
+                simple.add_name_warning(r.output, f"{NAME_LABEL[r.name_level]}: {r.name_text}")
+            except Exception as e:  # noqa: BLE001 - the summary still shows it
+                r.notes.append(f"Could not add the name warning to the workbook: {_short(e)}")
+
+
 # ---------------------------------------------------------------- Batch summary workbook
 
-COLUMNS = ["File", "Status", "ZMAV", "Macola model", "How matched", "Different", "Check", "Explained", "Match",
-           "Result workbook", "Notes / error"]
+COLUMNS = ["File", "Status", "Name check", "ZMAV (export)", "ZMAV typed in name", "Macola model", "How matched",
+           "Different", "Check", "Explained", "Match", "Result workbook", "Notes / error"]
+NAME_FILLS = {OK: "C6E0B4", UNVERIFIED: "FFE699", CHECK: "FFB347", PROBLEM: "FF6F6F"}
 FILLS = {NOT_RUN: "BDD7EE", NO_FILE: "FFD966", DONE: "C6E0B4", NOT_MATCHED: "FFB347", SKIPPED: "D9D9D9", ERROR: "FF6F6F"}
+
+
+def name_banner(rows, model_list) -> str:
+    done = [r for r in rows if r.status == DONE]
+    if not done:
+        return "NAME CHECK: no files were compared."
+    n = {lv: sum(1 for r in done if r.name_level == lv) for lv in _RANK}
+    if not model_list:
+        head = ("NAMES NOT VERIFIED: no model list was loaded, so no ZMAV or model in a file name was checked "
+                "against anything. ")
+    else:
+        head = f"NAME CHECK against the model list ({Path(model_list).name}): "
+    return (head + f"{n[OK]} confirmed, {n[UNVERIFIED]} not verified, {n[CHECK]} CHECK NAME, "
+            f"{n[PROBLEM]} WRONG EXPORT? (see the Name check column; these are listed first).")
 
 
 def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int = 0) -> Path:
@@ -398,6 +492,10 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int =
                 + (f"   Limited to {only} pasted items, {sum(r.status == NO_FILE for r in rows)} with no file"
                    if only else ""))
     ws["A2"].font = Font(name="Tahoma", size=10)
+    ws["A3"] = name_banner(rows, model_list)
+    worst = max((r.name_level for r in rows if r.name_level), key=_RANK.get, default=OK)
+    ws["A3"].font = Font(name="Tahoma", size=11, bold=True, color="FFFFFF" if worst == PROBLEM else "000000")
+    ws["A3"].fill = PatternFill("solid", fgColor=NAME_FILLS[worst])
     for c, name in enumerate(COLUMNS, start=1):
         cell = ws.cell(row=4, column=c, value=name)
         cell.font = Font(name="Tahoma", size=11, bold=True)
@@ -405,20 +503,29 @@ def write_summary(rows, path: Path, folder: Path, as_of, model_list, only: int =
         cell.alignment = Alignment(wrap_text=True, vertical="center")
     # worst first: problems at the top, then the compared files with the most Different lines
     order = {NO_FILE: -1, NOT_MATCHED: 0, ERROR: 1, NOT_RUN: 1, DONE: 2, SKIPPED: 3}
-    for i, r in enumerate(sorted(rows, key=lambda r: (order.get(r.status, 9), -(r.counts.get("Different", 0)),
-                                                      r.file.lower())), start=5):
-        vals = [r.file, r.status, r.zmav, r.model, r.how, r.counts.get("Different"), r.counts.get("Check"),
-                r.counts.get("Explained"), r.counts.get("Match"), None, "; ".join(r.notes)]
-        for c, v in enumerate(vals, start=1):
-            cell = ws.cell(row=i, column=c, value=v)
+    col = {name: i for i, name in enumerate(COLUMNS, start=1)}
+    for i, r in enumerate(sorted(rows, key=lambda r: (order.get(r.status, 9), -_RANK.get(r.name_level, 0),
+                                                      -(r.counts.get("Different", 0)), r.file.lower())), start=5):
+        label = (NAME_LABEL[r.name_level] + ": " + r.name_text) if r.name_level else ""
+        vals = {"File": r.file, "Status": r.status, "Name check": label, "ZMAV (export)": r.zmav_export,
+                "ZMAV typed in name": r.zmav_name, "Macola model": r.model, "How matched": r.how,
+                "Different": r.counts.get("Different"), "Check": r.counts.get("Check"),
+                "Explained": r.counts.get("Explained"), "Match": r.counts.get("Match"),
+                "Notes / error": "; ".join(r.notes)}
+        for name, v in vals.items():
+            cell = ws.cell(row=i, column=col[name], value=v)
             cell.font = Font(name="Tahoma", size=10)
-            cell.alignment = Alignment(wrap_text=c == len(COLUMNS), vertical="top")
-        ws.cell(row=i, column=2).fill = PatternFill("solid", fgColor=FILLS.get(r.status, "FFFFFF"))
+            cell.alignment = Alignment(wrap_text=name in ("Notes / error", "Name check"), vertical="top")
+        ws.cell(row=i, column=col["Status"]).fill = PatternFill("solid", fgColor=FILLS.get(r.status, "FFFFFF"))
+        if r.name_level:
+            ws.cell(row=i, column=col["Name check"]).fill = PatternFill("solid", fgColor=NAME_FILLS[r.name_level])
+            if r.name_level in (CHECK, PROBLEM):
+                ws.cell(row=i, column=col["ZMAV (export)"]).fill = PatternFill("solid", fgColor=NAME_FILLS[r.name_level])
         if r.output:
-            link = ws.cell(row=i, column=10, value=Path(r.output).name)
+            link = ws.cell(row=i, column=col["Result workbook"], value=Path(r.output).name)
             link.hyperlink = Path(r.output).name  # relative: the workbooks sit next to this one
             link.font = Font(name="Tahoma", size=10, color="0563C1", underline="single")
-    widths = [38, 13, 12, 20, 13, 10, 8, 10, 8, 52, 80]
+    widths = [38, 13, 52, 12, 12, 20, 13, 10, 8, 10, 8, 52, 80]
     for c, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(c)].width = w
     ws.freeze_panes = "A5"
