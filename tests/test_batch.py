@@ -99,22 +99,68 @@ def test_not_matched_when_no_model_anywhere(tmp_path):
     assert res.summary_path.is_file()
 
 
-def test_one_file_failing_does_not_stop_the_batch(tmp_path):
+def test_macola_failure_stops_batch_and_never_falls_back_to_another_model(tmp_path):
+    """A lookup error is not 'no lines': no fallback to the model list, not cached, batch stops, summary written."""
+    f = tmp_path / "exports"
+    f.mkdir()
+    syn.write_sap_file(f / f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx")  # the model list would map this ZMAV to OTHER_MODEL
+    syn.write_sap_file(f / f"{ZMAV}_{OTHER_MODEL}.xlsx")
+    mlist = _model_list(tmp_path / "m.xlsx", [[OTHER_MODEL, "0000000" + ZMAV, "ZMAV"]])
+    good = _loader()
+    calls = []
+
+    def down(model, as_of):
+        calls.append(model)
+        raise RuntimeError("connection dropped")
+
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "out", macola_loader=down,
+                                             model_list=mlist))
+    assert res.count(batch.DONE) == 0 and res.count(batch.NOT_MATCHED) == 0
+    assert res.count(batch.ERROR) == 1 and res.count(batch.NOT_RUN) == 1
+    assert len(calls) == 1  # no fallback lookup, no second file tried
+    err = next(r for r in res.rows if r.status == batch.ERROR)
+    assert "connection dropped" in err.notes[0] and err.output is None
+    assert res.summary_path.exists()
+    assert good  # silence linters
+
+
+def test_failed_lookup_is_not_cached(tmp_path):
     f = tmp_path / "exports"
     f.mkdir()
     syn.write_sap_file(f / f"{ZMAV}_{syn.MACOLA_MODEL}.xlsx")
-    syn.write_sap_file(f / f"{ZMAV}_{OTHER_MODEL}.xlsx")
     good = _loader()
+    state = {"n": 0}
 
-    def flaky(model, as_of):
-        if model == OTHER_MODEL:
-            raise RuntimeError("connection dropped")
+    def once_bad(model, as_of):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise RuntimeError("timeout")
         return good(model, as_of)
 
-    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "out", macola_loader=flaky))
-    by = {r.model or r.file: r for r in res.rows}
-    assert res.count(batch.DONE) == 1 and res.count(batch.NOT_MATCHED) == 1
-    assert "connection dropped" in by[f"{ZMAV}_{OTHER_MODEL}.xlsx"].notes[0]
+    r1 = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o1", macola_loader=once_bad))
+    assert r1.count(batch.ERROR) == 1
+    r2 = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "o2", macola_loader=once_bad))
+    assert r2.count(batch.DONE) == 1
+
+
+def test_stop_finishes_current_file_and_lists_the_rest(tmp_path):
+    f = tmp_path / "exports"
+    f.mkdir()
+    for m in (syn.MACOLA_MODEL, OTHER_MODEL, "TST-300-SYN"):
+        syn.write_sap_file(f / f"{ZMAV}_{m}.xlsx")
+    good = _loader(known=(syn.MACOLA_MODEL, OTHER_MODEL, "TST-300-SYN"))
+    flag = {"stop": False}
+
+    def load(model, as_of):
+        flag["stop"] = True  # the Stop button is pressed while the first file is being compared
+        return good(model, as_of)
+
+    res = batch.run_batch(batch.BatchOptions(folder=f, out=tmp_path / "out", macola_loader=load,
+                                             should_stop=lambda: flag["stop"]))
+    assert res.count(batch.DONE) == 1 and res.count(batch.NOT_RUN) == 2
+    ws = load_workbook(res.summary_path)["Batch summary"]
+    assert "NOT RUN" in ws["A2"].value
+    assert sum(1 for row in ws.iter_rows(min_row=5, values_only=True) if row[1] == batch.NOT_RUN) == 2
 
 
 def test_schedule_replacement_is_only_a_note(tmp_path):

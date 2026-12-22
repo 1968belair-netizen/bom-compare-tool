@@ -1088,6 +1088,25 @@ LOGO_FILE = Path(__file__).resolve().parent / "ui" / "assets" / "bitzer_logo.png
 LOGO_HEIGHT_PX = 38
 
 
+def write_check_workbook(run: ComparisonRun, path) -> Path:
+    """Only the sheets the line check (validation.check_workbook_lines) reads back, nothing for people to
+    read. Used for the temporary workbook behind the Side by side output; far quicker than write_workbook."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    wb.remove(wb.active)
+    guide = dict(SHEET_GUIDE)
+    _table(wb, PARTS, run.side_by_side, LAYER1_COLUMNS, guide[PARTS], status_col="Status")
+    _table(wb, PACKAGING_SHEET, run.packaging, LAYER1_COLUMNS, guide[PACKAGING_SHEET], status_col="Status",
+           empty_note="No packaging lines.")
+    _table(wb, INACTIVE, run.inactive, INACTIVE_COLUMNS, guide[INACTIVE], highlight=("Finding", RED),
+           empty_note="No inactive Macola lines on the as-of date.")
+    _table(wb, ALL_LINES, run.all_lines, ALL_LINES_COLUMNS, guide[ALL_LINES])
+    wb.active = 0
+    wb.save(path)
+    return path
+
+
 def write_workbook(run: ComparisonRun, path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

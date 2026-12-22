@@ -31,7 +31,7 @@ from .macola_loader import load_macola_frame
 from . import parttypes
 from .report import (ABBREVIATIONS, CROSSREF, FINDINGS_SHEET, OVERRIDES, PART_TYPES, PARTS, REJECTED, RUN_INFO, UNIT_MAP, US_SPECIFIC,
                      ComparisonRun, detect_other_model, rejected_frame, rejected_pairs, run_comparison,
-                     write_workbook)
+                     write_workbook, write_check_workbook)
 from .sap_loader import load_sap_file
 from .sheets import read_report_sheets
 from .units import DEFAULT_TOLERANCE, UnitMap
@@ -257,7 +257,7 @@ def _side_output(opts, result, macola, sap, model: str, say) -> RunResult:
     out = output_path(opts.out, model, sap.header, opts.configured_material, say)
     with tempfile.TemporaryDirectory(prefix="bomcompare_") as tmp:
         say("Writing the details for the line check ...")
-        details = write_workbook(result, Path(tmp) / out.name)
+        details = write_check_workbook(result, Path(tmp) / out.name)  # only the sheets the check reads
         say("Checking that every line is in the report ...")
         check = check_workbook_lines(details, macola, sap)
         if not check.ok:
