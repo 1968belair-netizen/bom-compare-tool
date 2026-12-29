@@ -1,13 +1,15 @@
 # Copy listed BOMs into a compare folder
 
-Run from source (no .exe). Put one ZMAV or Macola model per line in a text file, then:
+Run from source (no .exe). One command; the list is pasted into the window each time.
 
-1. `python -m bom_compare.copy_listed --list list.txt --source "C:\path\to\exports" --dest "C:\path\to\to_compare" --dry-run`
-2. Check the output, then run the same command without `--dry-run`.
+1. Run (add one `--source` per reprint folder; quote paths with spaces):
+   `python -m bom_compare.copy_listed --source "C:\path\originals" --source "C:\path\reprint V2" --source "C:\path\reprint V3" --dest "C:\path\to_compare"`
+   Add `--dry-run` first to see what would be copied.
+2. Paste the list (one ZMAV or model per line), then press Enter on an empty line. (Or use `--list file.txt`.)
 3. Point the compare tool's folder mode at the `--dest` folder.
 
-- Add `--recursive` to also search sub-folders of the source.
-- Matching uses the file name `<ZMAV>_<model>.xlsx` (a trailing "(2)" is fine), exact after case, spaces and dashes. K suffixes are kept.
-- Reprints in folders V2, V3, ... (any case, inside the source folder or beside it) win over the originals; the highest version is copied, the others are listed as not used. Same version twice: newest file wins.
-- Entries with no file are printed as NOT FOUND (exit code 1). A log `<dest folder name>_copy_log.csv` is written next to the dest folder.
-- Source files are only read, never moved or changed.
+- Version: files in a plain folder are V1. A folder whose name ends in V2, V3... (any case) or a file name ending in _V2 / _V3 carries that version. For each ZMAV the highest version is copied; same version twice: newest file wins. The others are listed as not used.
+- Copies are saved as plain `<ZMAV>_<model>.xlsx` (the _V2 suffix is dropped), so the compare tool reads them.
+- Matching is by file name, exact after case, spaces and dashes. K suffixes are kept (-0K is not -00).
+- OneDrive online-only files are downloaded when copied. Each copy is checked (same size, opens as Excel); failures print COPY FAILED and exit code 1, as do list entries with no file (NOT FOUND).
+- A log `<dest folder name>_copy_log.csv` is written next to the dest folder: source folder, file, version choice. Sources are only read.
