@@ -35,3 +35,20 @@ def test_k_suffix_not_stripped_and_cli(tmp_path, capsys):
     assert main(["--list", str(lst), "--source", str(src), "--dest", str(dst)]) == 1
     assert not dst.exists() or not list(dst.glob("*.xlsx"))
     assert "NOT FOUND: TST-5-4SU-00" in capsys.readouterr().out
+
+
+def test_version_folders_inside_and_beside(tmp_path):
+    base = tmp_path / "boms"
+    src = base / "orig"
+    (src / "v2").mkdir(parents=True)
+    (base / "V3").mkdir()
+    _mk(src, "100000001_TST-10.xlsx", 9000)
+    _mk(src / "v2", "100000001_TST-10.xlsx", 1000)
+    _mk(base / "V3", "100000001_TST-10.xlsx", 500)
+    _mk(src, "100000002_TST-20.xlsx", 1000)
+    _mk(src / "v2", "100000002_TST-20.xlsx", 2000)
+    _mk(src, "100000003_TST-30.xlsx", 1000)
+    res = copy_listed(["TST-10", "TST-20", "TST-30"], src, tmp_path / "out")
+    got = {r[0].parent.name: r[0].name[:9] for r in res.copied}
+    assert got == {"V3": "100000001", "v2": "100000002", "orig": "100000003"}
+    assert len(res.copied[0][3]) == 2

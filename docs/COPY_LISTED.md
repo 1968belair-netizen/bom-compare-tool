@@ -8,6 +8,6 @@ Run from source (no .exe). Put one ZMAV or Macola model per line in a text file,
 
 - Add `--recursive` to also search sub-folders of the source.
 - Matching uses the file name `<ZMAV>_<model>.xlsx` (a trailing "(2)" is fine), exact after case, spaces and dashes. K suffixes are kept.
-- If several copies of one ZMAV exist, the newest (last modified) is copied; the others are listed as not used.
+- Reprints in folders V2, V3, ... (any case, inside the source folder or beside it) win over the originals; the highest version is copied, the others are listed as not used. Same version twice: newest file wins.
 - Entries with no file are printed as NOT FOUND (exit code 1). A log `<dest folder name>_copy_log.csv` is written next to the dest folder.
 - Source files are only read, never moved or changed.
